@@ -593,21 +593,32 @@ fn find_existing(st: &State, apps: &[hearth_core::model::AppDetail], b: &Bundle)
         .into_iter()
         .map(|(a, _)| a)
         .collect();
-    let main = hearth_store::lint::main_image(&source_of(b));
+    let known = known_images(b);
     apps.iter()
         .filter(|a| !taken.contains(&a.summary.id))
         .find(
             |a| match linked_entry(st, &a.summary.id, a.store_app_id.as_deref()) {
                 Some(e) => e == b.entry.id,
                 None => match a.summary.images.as_slice() {
-                    [one] => {
-                        main.as_deref() == Some(hearth_store::lint::parse_image(&one.reference).name.as_str())
-                    }
+                    [one] => known.contains(&hearth_store::lint::parse_image(&one.reference).name),
                     _ => false,
                 },
             },
         )
         .map(|a| a.summary.id.clone())
+}
+
+/// The entry's main image and its `also_images`, as image names without tags.
+fn known_images(b: &Bundle) -> Vec<String> {
+    hearth_store::lint::main_image(&source_of(b))
+        .into_iter()
+        .chain(
+            b.entry
+                .also_images
+                .iter()
+                .map(|i| hearth_store::lint::parse_image(i).name),
+        )
+        .collect()
 }
 
 fn source_of(b: &Bundle) -> hearth_store::catalog::Source {
@@ -1372,9 +1383,7 @@ pub fn suggest_entry(st: &State, images: &[String]) -> Option<String> {
         .collect();
     let mut found: Vec<(String, String)> = Vec::new();
     for b in st.store.bundles() {
-        if let Some(main) = hearth_store::lint::main_image(&source_of(&b))
-            && names.contains(&main)
-        {
+        if known_images(&b).iter().any(|i| names.contains(i)) {
             found.push((b.entry.name.clone(), b.entry.id.clone()));
         }
     }

@@ -137,6 +137,10 @@ pub struct Entry {
     /// installed as its own app, linked to this one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub addons: Vec<AddonSpec>,
+    /// Other images that are the same app (an older or third-party build), without tags. Used to
+    /// recognise installed apps; never installed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_images: Vec<String>,
     /// Plain-language labels for settings on the Easy Config form, by variable name (`TZ`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fields: BTreeMap<String, FieldSpec>,
