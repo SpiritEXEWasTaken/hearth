@@ -273,6 +273,7 @@ fn bind_mount(item: &Value) -> Option<(String, String)> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

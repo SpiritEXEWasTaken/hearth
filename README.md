@@ -1,5 +1,18 @@
 # Hearth
 
+[![CI](https://img.shields.io/github/actions/workflow/status/SpiritEXEWasTaken/hearth/ci.yml?branch=main&label=CI&logo=github)](https://github.com/SpiritEXEWasTaken/hearth/actions/workflows/ci.yml)
+[![Licence](https://img.shields.io/badge/licence-Apache--2.0_OR_MIT-blue)](#licence)
+![Rust](https://img.shields.io/badge/rust-1.90%2B-orange?logo=rust)
+![Status](https://img.shields.io/badge/status-early_development-yellow)
+![Last commit](https://img.shields.io/github/last-commit/SpiritEXEWasTaken/hearth)
+![Coded by Claude](https://img.shields.io/badge/coded_by-Claude-D97757?logo=claude&logoColor=white)
+
+> [!WARNING]
+> **This project was coded by Claude, Anthropic's AI model.** The owner decides what it should do; Claude
+> wrote the code, tests and docs. Don't assume a human has reviewed it line by line, and it has had no
+> security audit. Hearth includes a helper that runs as root and changes apps and system packages, so read
+> the code before you trust it with a server, and keep backups. It comes with no warranty.
+
 A lightweight home-server manager: Docker Compose apps, a curated app store, OS updates on several distros,
 files, storage, users and a web terminal. It's one static Rust binary, has a web UI and an Android app, and
 uses under 30 MB of RAM when idle.
