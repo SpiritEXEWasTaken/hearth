@@ -420,6 +420,9 @@ pub struct AddonView {
     pub selected: bool,
     /// An installed app that already is this add-on and isn't another app's: link it instead.
     pub existing: Option<String>,
+    /// An app that has this built in (e.g. a bridge with its own broker). It isn't linked, since
+    /// removing the add-on would remove that whole app.
+    pub provided_by: Option<String>,
     /// Installed as this app's add-on.
     pub app: Option<String>,
     /// Why it can't be installed here (host checks of a selected add-on).
@@ -547,8 +550,17 @@ pub async fn plan(st: &State, id: &str, a: &Answers) -> Result<InstallPlan, Stri
         let Some((_, b)) = st.store.bundle(&s.entry) else {
             continue;
         };
-        let selected = a.addons.as_ref().map_or(s.default, |l| l.contains(&s.entry));
         let existing = find_existing(st, &apps, &b);
+        let provided_by = if existing.is_none() {
+            find_bundled(&apps, &b, None)
+        } else {
+            None
+        };
+        // A ticked-by-default add-on stays off when another app already has it built in.
+        let selected = a
+            .addons
+            .as_ref()
+            .map_or(s.default && provided_by.is_none(), |l| l.contains(&s.entry));
         let mut problems = Vec::new();
         if selected && existing.is_none() {
             let sub = plan_one(st, &s.entry, &Answers::default()).await?;
@@ -571,6 +583,7 @@ pub async fn plan(st: &State, id: &str, a: &Answers) -> Result<InstallPlan, Stri
             reason: s.reason.clone(),
             selected,
             existing,
+            provided_by,
             app: None,
             problems,
         });
@@ -606,6 +619,25 @@ fn find_existing(st: &State, apps: &[hearth_core::model::AppDetail], b: &Bundle)
             },
         )
         .map(|a| a.summary.id.clone())
+}
+
+/// An app made of several containers, one of which runs the entry's image.
+fn find_bundled(apps: &[hearth_core::model::AppDetail], b: &Bundle, skip: Option<&str>) -> Option<String> {
+    let known = known_images(b);
+    apps.iter()
+        .filter(|a| Some(a.summary.id.as_str()) != skip)
+        .find(|a| {
+            let images: Vec<&str> = a.summary.images.iter().map(|i| i.reference.as_str()).collect();
+            has_bundled(&known, &images)
+        })
+        .map(|a| a.summary.id.clone())
+}
+
+fn has_bundled(known: &[String], images: &[&str]) -> bool {
+    images.len() > 1
+        && images
+            .iter()
+            .any(|i| known.contains(&hearth_store::lint::parse_image(i).name))
 }
 
 /// The entry's main image and its `also_images`, as image names without tags.
@@ -660,6 +692,11 @@ pub async fn addons_of(st: &State, parent: &str) -> Vec<AddonView> {
         } else {
             None
         };
+        let provided_by = if app.is_none() && existing.is_none() {
+            find_bundled(&apps, &b, Some(parent))
+        } else {
+            None
+        };
         out.push(AddonView {
             entry: s.entry.clone(),
             name: b.entry.name.clone(),
@@ -667,6 +704,7 @@ pub async fn addons_of(st: &State, parent: &str) -> Vec<AddonView> {
             reason: s.reason.clone(),
             selected: false,
             existing,
+            provided_by,
             app,
             problems: Vec::new(),
         });
@@ -1389,4 +1427,21 @@ pub fn suggest_entry(st: &State, images: &[String]) -> Option<String> {
     }
     found.sort();
     found.into_iter().next().map(|(_, id)| id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_broker_inside_another_app_counts_as_built_in() {
+        let known = vec![hearth_store::lint::parse_image("eclipse-mosquitto").name];
+        assert!(has_bundled(
+            &known,
+            &["tsightler/ring-mqtt:latest", "eclipse-mosquitto:2"]
+        ));
+        // On its own it's the add-on itself (linkable), not a built-in one.
+        assert!(!has_bundled(&known, &["eclipse-mosquitto:2"]));
+        assert!(!has_bundled(&known, &["nginx:alpine", "redis:7"]));
+    }
 }

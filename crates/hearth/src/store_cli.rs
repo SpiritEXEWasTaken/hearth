@@ -108,6 +108,13 @@ fn print_plan(plan: &Value) {
         println!("HTTPS:      turned on after installing");
     }
     for a in plan.get("addons").and_then(Value::as_array).into_iter().flatten() {
+        if let (Some(false), Some(n)) = (a["selected"].as_bool(), a["provided_by"].as_str()) {
+            println!(
+                "Add-on:     {}: already provided by '{n}' (built in)",
+                s(a, "name")
+            );
+            continue;
+        }
         let how = match (a["selected"].as_bool(), a["existing"].as_str()) {
             (Some(true), Some(n)) => format!("link the running '{n}'"),
             (Some(true), None) => "install".to_string(),
@@ -372,7 +379,10 @@ pub async fn run(c: &Client, g: &GlobalArgs, cmd: &StoreCmd) -> Result<ExitCode,
                 let state = match (a["app"].as_str(), a["existing"].as_str()) {
                     (Some(n), _) => format!("installed as {n}"),
                     (None, Some(n)) => format!("running as {n}; link: hearth store link-addon {app} {n}"),
-                    _ => format!("add: hearth store install {} --parent {app}", s(a, "entry")),
+                    _ => match a["provided_by"].as_str() {
+                        Some(n) => format!("already provided by {n} (built in)"),
+                        None => format!("add: hearth store install {} --parent {app}", s(a, "entry")),
+                    },
                 };
                 println!("{} ({}): {state}", s(a, "name"), s(a, "reason"));
             }

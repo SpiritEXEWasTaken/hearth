@@ -312,6 +312,9 @@
 							<span>
 								{a.name}
 								<span class="hint">{a.reason}</span>
+								{#if a.provided_by}
+									<span class="hint">Already provided by “{a.provided_by}” (built in). Tick only for a second one.</span>
+								{/if}
 								{#if a.existing}
 									<span class="hint">Already running as “{a.existing}”: it gets linked, not installed again.</span>
 								{/if}

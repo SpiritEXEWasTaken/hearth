@@ -377,6 +377,7 @@ export type AddonView = {
 	reason: string;
 	selected: boolean;
 	existing: string | null;
+	provided_by: string | null;
 	app: string | null;
 	problems: string[];
 };

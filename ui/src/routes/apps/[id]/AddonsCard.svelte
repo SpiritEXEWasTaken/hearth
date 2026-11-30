@@ -47,6 +47,8 @@
 					<a class="small" href={`/apps/${encodeURIComponent(a.app)}`}>Installed: {a.app}</a>
 				{:else if a.existing && session.isAdmin}
 					<button class="small" onclick={() => link(a)} disabled={busy}>Link running “{a.existing}”</button>
+				{:else if a.provided_by}
+					<span class="small muted">Already provided by {a.provided_by} (built in)</span>
 				{:else if session.isAdmin}
 					<a class="small" href={`/store/${encodeURIComponent(a.entry)}?parent=${encodeURIComponent(app.id)}`}>Add…</a>
 				{/if}

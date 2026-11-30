@@ -35,6 +35,8 @@ to its parent. A failing add-on doesn't undo the parent.
   `hearth store install <addon> --parent <app>`.
 - An add-on that's already running (an app linked to that entry, or a single-container app on its main image)
   is linked instead of installed twice: automatically at install, or with `hearth store link-addon <app> <running>`.
+- An add-on that's built into a bigger app (a bridge with its own MQTT broker) shows as "already provided by"
+  that app. It isn't linked, so removing add-ons never removes that app.
 - Uninstalling the parent keeps the add-ons; `hearth uninstall <app> --with-addons` removes them too.
 
 ## Folders and labels
