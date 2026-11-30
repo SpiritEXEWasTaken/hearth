@@ -35,3 +35,13 @@ fields:
   WHOAMI_NAME: {label: Server name, help: Shown on the test page.}
 after_install:
   - Open the page to see your request.
+setup:
+  account: {default_user: admin, min_password: 8}
+  needed: {path: /}
+  steps:
+    - name: Creating your account
+      method: GET
+      path: /
+      query: {user: "${username}"}
+  checklist:
+    - "Point your devices at ${server_ip}."

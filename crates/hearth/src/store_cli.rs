@@ -64,6 +64,65 @@ fn mb(v: u64) -> String {
     }
 }
 
+/// `--answer` values as the API's `setup` object.
+fn setup_answers(list: &[String]) -> Result<Value, Error> {
+    let mut out = Map::new();
+    for (k, v) in kv(list, "--answer")? {
+        let text = v.as_str().unwrap_or_default();
+        match k.as_str() {
+            "username" | "password" => {
+                out.insert(k, v);
+            }
+            "libraries" => {
+                let mut libs = Vec::new();
+                for item in text.split(',').filter(|i| !i.is_empty() && *i != "none") {
+                    let (folder, kind) = item.rsplit_once(':').ok_or_else(|| {
+                        Error::Usage(format!("--answer libraries: '{item}' should be FOLDER:TYPE"))
+                    })?;
+                    libs.push(json!({ "folder": folder, "type": kind }));
+                }
+                out.insert(k, json!(libs));
+            }
+            other => {
+                return Err(Error::Usage(format!(
+                    "--answer '{other}': use username, password or libraries"
+                )));
+            }
+        }
+    }
+    Ok(Value::Object(out))
+}
+
+fn print_setup(plan: &Value) {
+    let Some(setup) = plan.get("setup").filter(|s| s.is_object()) else {
+        return;
+    };
+    if let Some(a) = setup.get("account").filter(|a| a.is_object()) {
+        println!(
+            "Account:    {} (--answer username=… password=…; no password: one is made up)",
+            s(a, "username")
+        );
+    }
+    let libs: Vec<String> = setup["libraries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|l| format!("{}:{}", s(l, "folder"), s(l, "type")))
+        .collect();
+    if !libs.is_empty() {
+        println!("Libraries:  {}", libs.join(", "));
+    }
+    let steps: Vec<&str> = setup["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if !steps.is_empty() {
+        println!("Hearth will: {}", steps.join("; "));
+    }
+}
+
 fn print_checks(plan: &Value) {
     for c in plan.get("checks").and_then(Value::as_array).into_iter().flatten() {
         let mark = match s(c, "level") {
@@ -122,6 +181,7 @@ fn print_plan(plan: &Value) {
         };
         println!("Add-on:     {}: {how} ({})", s(a, "name"), s(a, "reason"));
     }
+    print_setup(plan);
     println!("Checks:");
     print_checks(plan);
 }
@@ -275,6 +335,7 @@ pub async fn run(c: &Client, g: &GlobalArgs, cmd: &StoreCmd) -> Result<ExitCode,
             addons,
             no_addons,
             parent,
+            answers,
         } => {
             let id = resolve_id(c, app).await?;
             let port_map: Map<String, Value> = kv(ports, "--port")?
@@ -291,6 +352,7 @@ pub async fn run(c: &Client, g: &GlobalArgs, cmd: &StoreCmd) -> Result<ExitCode,
             let mut body = json!({
                 "options": kv(options, "--option")?,
                 "ports": port_map,
+                "setup": setup_answers(answers)?,
             });
             if let Some(n) = name {
                 body["name"] = json!(n);
@@ -343,10 +405,15 @@ pub async fn run(c: &Client, g: &GlobalArgs, cmd: &StoreCmd) -> Result<ExitCode,
                     .get(&format!("/v1/apps/{}/store", enc(app_name)))
                     .await
                     .unwrap_or(Value::Null);
+                if st.pointer("/setup/state").and_then(Value::as_str) == Some("failed") {
+                    println!("The setup didn't finish; try again: hearth store setup {app_name}");
+                }
+                let checklist = st.pointer("/setup/checklist").and_then(Value::as_array);
                 for line in st
                     .get("after_install")
                     .and_then(Value::as_array)
                     .into_iter()
+                    .chain(checklist)
                     .flatten()
                 {
                     println!("next: {}", line.as_str().unwrap_or_default());
@@ -360,6 +427,20 @@ pub async fn run(c: &Client, g: &GlobalArgs, cmd: &StoreCmd) -> Result<ExitCode,
                 }
             }
             Ok(code)
+        }
+        StoreCmd::Setup { app } => {
+            if g.dry_run {
+                let v: Value = c.get(&format!("/v1/apps/{}/store", enc(app))).await?;
+                if g.json {
+                    print_json(&v["setup"]);
+                } else {
+                    println!("Would run the guided setup of {app} again.");
+                }
+                return Ok(ExitCode::Ok);
+            }
+            confirm(g, &format!("Run the guided setup of '{app}' again"))?;
+            let r: JobRef = c.post(&format!("/v1/apps/{}/setup", enc(app)), None).await?;
+            follow(c, g, r).await
         }
         StoreCmd::Addons { app } => {
             let v: Value = c.get(&format!("/v1/apps/{}/addons", enc(app))).await?;

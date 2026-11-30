@@ -15,6 +15,7 @@ mod jobs;
 mod kinds;
 mod migrate;
 mod proxy;
+mod setup;
 pub mod stats;
 pub mod store;
 mod system;

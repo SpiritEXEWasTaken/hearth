@@ -44,6 +44,7 @@ pub fn routes() -> Router<State> {
         .route("/v1/store/files/{id}/{*path}", get(file))
         .route("/v1/apps/{id}/store", get(app_store).post(app_link))
         .route("/v1/apps/{id}/credentials", get(credentials))
+        .route("/v1/apps/{id}/setup", post(run_setup))
         .route("/v1/apps/{id}/addons", get(app_addons).post(link_addon))
 }
 
@@ -262,6 +263,47 @@ struct AppStoreView {
     suggestion: Option<Suggestion>,
     /// Sign-in details Hearth generated (labels only; values need apps:write).
     credentials: Vec<String>,
+    /// The guided setup, for apps installed from an entry that has one.
+    setup: Option<AppSetup>,
+}
+
+#[derive(Serialize)]
+struct AppSetup {
+    /// `done`, `existing`, `failed`, or nothing when it never ran.
+    state: Option<String>,
+    message: Option<String>,
+    /// Whether there are steps Hearth can run (again).
+    can_run: bool,
+    checklist: Vec<String>,
+}
+
+async fn app_setup(st: &State, app: &str) -> Option<AppSetup> {
+    let (spec, port) = store::setup_of(st, app).await?;
+    let status = st.with_db(|db| db.setup_status(app)).ok().flatten();
+    Some(AppSetup {
+        can_run: !spec.steps.is_empty(),
+        checklist: super::setup::checklist(&spec, port),
+        state: status.as_ref().map(|s| s.state.clone()),
+        message: status.map(|s| s.message),
+    })
+}
+
+async fn run_setup(AxState(st): AxState<State>, p: Principal, Path(id): Path<String>) -> ApiResult<JobRef> {
+    can_write(&p)?;
+    if !store::setup_of(&st, &id)
+        .await
+        .is_some_and(|(s, _)| !s.steps.is_empty())
+    {
+        return Err(Error::Usage(format!("{id} has no setup steps Hearth can run")).into());
+    }
+    let st2 = st.clone();
+    let app = id.clone();
+    let job = st
+        .jobs
+        .start(&st, "setup", &id, &p.actor(), move |job| async move {
+            store::rerun_setup(&st2, &job, &app).await
+        });
+    ok(JobRef { job })
 }
 
 #[derive(Serialize)]
@@ -323,6 +365,11 @@ async fn app_store(
         after_install: bundle.map(|b| b.entry.after_install).unwrap_or_default(),
         suggestion,
         credentials,
+        setup: if from_compose.is_some() {
+            app_setup(&st, &id).await
+        } else {
+            None
+        },
     })
 }
 
@@ -340,7 +387,8 @@ async fn shown_fields(st: &State, app: &str) -> Vec<(String, String)> {
     };
     let text = v.get("compose").and_then(Value::as_str).unwrap_or_default();
     let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(text).unwrap_or_default();
-    doc.get("x-hearth")
+    let mut fields: Vec<(String, String)> = doc
+        .get("x-hearth")
         .and_then(|x| x.get("store"))
         .and_then(|s| s.get("show"))
         .and_then(|s| s.as_sequence())
@@ -354,7 +402,19 @@ async fn shown_fields(st: &State, app: &str) -> Vec<(String, String)> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // An app that was already set up keeps its own account, so the one saved at install is wrong.
+    if st
+        .with_db(|db| db.setup_status(app))
+        .ok()
+        .flatten()
+        .is_some_and(|s| s.state == "existing")
+        && let Some((spec, _)) = store::setup_of(st, app).await
+        && let Some(a) = spec.account
+    {
+        fields.retain(|(_, var)| var != a.user_var() && var != a.password_var());
+    }
+    fields
 }
 
 #[derive(Deserialize)]

@@ -191,7 +191,13 @@ pub enum StoreCmd {
         /// Install as an add-on of this installed app.
         #[arg(long, value_name = "APP")]
         parent: Option<String>,
+        /// A guided setup answer: username=NAME, password=SECRET (left out: one is made up), or
+        /// libraries=Movies:movies,Shows:tvshows (libraries=none for no libraries).
+        #[arg(long = "answer", value_name = "KEY=VALUE")]
+        answers: Vec<String>,
     },
+    /// Run an installed app's guided setup again.
+    Setup { app: String },
     /// The add-ons of an installed app: what's offered and what's there.
     Addons { app: String },
     /// Use an already running app as an add-on of another (no second copy).

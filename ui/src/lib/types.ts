@@ -368,6 +368,18 @@ export type InstallPlan = {
 	data_dir: string;
 	compose: string;
 	addons: AddonView[];
+	setup: SetupView | null;
+};
+
+export type Library = { folder: string; type: string };
+
+export type SetupView = {
+	account: { username: string; min_password: number } | null;
+	library_types: string[];
+	folders: string[];
+	libraries: Library[];
+	steps: string[];
+	checklist: string[];
 };
 
 export type AddonView = {
@@ -399,4 +411,10 @@ export type AppStoreInfo = {
 	after_install: string[];
 	suggestion: { id: string; name: string } | null;
 	credentials: string[];
+	setup: {
+		state: 'done' | 'existing' | 'failed' | null;
+		message: string | null;
+		can_run: boolean;
+		checklist: string[];
+	} | null;
 };

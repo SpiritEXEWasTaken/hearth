@@ -118,7 +118,23 @@ const MIGRATIONS: &[&str] = &[
         app TEXT PRIMARY KEY,
         parent TEXT NOT NULL
      );",
+    "CREATE TABLE app_setup (
+        app TEXT PRIMARY KEY,
+        state TEXT NOT NULL,
+        message TEXT NOT NULL,
+        libraries TEXT NOT NULL
+     );",
 ];
+
+/// How an app's guided setup went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetupStatus {
+    /// `done`, `existing` (it was already set up) or `failed`.
+    pub state: String,
+    pub message: String,
+    /// The chosen libraries as JSON, for running the setup again.
+    pub libraries: String,
+}
 
 /// An app served over HTTPS by Hearth.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -613,6 +629,33 @@ impl Db {
         // Its add-ons stay installed; they just aren't anyone's add-on any more.
         self.conn
             .execute("DELETE FROM app_addons WHERE app = ?1 OR parent = ?1", [app])?;
+        self.conn.execute("DELETE FROM app_setup WHERE app = ?1", [app])?;
+        Ok(())
+    }
+
+    // ----- guided setup -----
+
+    pub fn setup_status(&self, app: &str) -> rusqlite::Result<Option<SetupStatus>> {
+        self.conn
+            .query_row(
+                "SELECT state, message, libraries FROM app_setup WHERE app = ?1",
+                [app],
+                |r| {
+                    Ok(SetupStatus {
+                        state: r.get(0)?,
+                        message: r.get(1)?,
+                        libraries: r.get(2)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    pub fn set_setup_status(&self, app: &str, s: &SetupStatus) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO app_setup (app, state, message, libraries) VALUES (?1, ?2, ?3, ?4)",
+            params![app, s.state, s.message, s.libraries],
+        )?;
         Ok(())
     }
 

@@ -37,6 +37,14 @@ test('install a store app with an option, then see its notes and sign-in details
 	await page.getByLabel('Verbose logging').check();
 	await expect(page.getByTestId('host-checks')).toContainText('Web page: port 18082/tcp is free');
 	await page.getByTestId('addons').getByRole('checkbox').check();
+	// Guided setup: a bad password blocks the install, a good one is saved and shown later.
+	const account = page.getByTestId('setup-account');
+	await expect(account.getByLabel('Username')).toHaveValue('admin');
+	await account.getByLabel('Password').fill('short');
+	await expect(page.getByTestId('host-checks')).toContainText('Password: use 8 to 128 characters');
+	await expect(page.getByTestId('install-button')).toBeDisabled();
+	await account.getByLabel('Password').fill('a long test password');
+	await expect(page.getByTestId('setup-steps')).toContainText('creating your account');
 	await page.getByTestId('install-button').click();
 	await page.waitForURL(/\/apps\/whoami-2\?installed=1/, { timeout: 180_000 });
 	const card = page.getByTestId('store-card');
@@ -44,6 +52,13 @@ test('install a store app with an option, then see its notes and sign-in details
 	await expect(card).toContainText('Open the page to see your request.');
 	await card.getByRole('button', { name: 'Show sign-in details' }).click();
 	await expect(card).toContainText('Secret word');
+	await expect(card).toContainText('a long test password');
+	await expect(card.getByTestId('setup-status')).toContainText('Hearth finished the first-run setup.');
+	await expect(card).toContainText('Point your devices at');
+	const again = await apiAs(page, 'POST', '/v1/apps/whoami-2/setup', {});
+	const rerun = await waitJob(page.request, again.data.job);
+	expect(rerun.status).toBe('succeeded');
+	expect(JSON.stringify(rerun)).not.toContain('a long test password');
 	const addons = page.getByTestId('addons-card');
 	await expect(addons).toContainText('Installed: helper');
 	await page.goto('/apps/helper');

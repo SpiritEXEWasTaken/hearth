@@ -5,6 +5,9 @@
 	import { get, post, errorText } from '#lib/api.ts';
 	import type { AppDetail, AppStoreInfo } from '#lib/types.ts';
 	import { session } from '#lib/session.svelte.ts';
+	import { JobRun } from '#lib/components/jobrun.svelte.ts';
+	import Modal from '#lib/components/Modal.svelte';
+	import JobPanel from '#lib/components/JobPanel.svelte';
 	let { app, justInstalled = false }: { app: AppDetail; justInstalled?: boolean } = $props();
 
 	let info = $state<AppStoreInfo | null>(null);
@@ -20,6 +23,13 @@
 		}
 	}
 	onMount(load);
+
+	const job = new JobRun();
+	async function runSetup() {
+		await job.run('Running the setup', () => post<{ job: string }>(`/v1/apps/${encodeURIComponent(app.id)}/setup`, {}));
+		creds = null;
+		await load();
+	}
 
 	async function showCreds() {
 		try {
@@ -58,6 +68,25 @@
 					{#each info.after_install as line, i (i)}<li>{line}</li>{/each}
 				</ul>
 			{/if}
+			{#if info.setup?.state}
+				<div
+					class="notice small {info.setup.state === 'failed' ? 'bad' : info.setup.state === 'done' ? 'ok' : ''}"
+					data-testid="setup-status"
+				>
+					{info.setup.state === 'failed' ? `The setup didn't finish: ${info.setup.message}` : info.setup.message}
+				</div>
+			{/if}
+			{#if info.setup?.can_run && session.isAdmin}
+				<button class={info.setup.state === 'failed' ? 'small' : 'ghost small'} onclick={runSetup} disabled={job.active}>
+					Run setup again
+				</button>
+			{/if}
+			{#if info.setup?.checklist.length}
+				<p class="small">Left for you to do:</p>
+				<ul class="small">
+					{#each info.setup.checklist as line, i (i)}<li>{line}</li>{/each}
+				</ul>
+			{/if}
 			{#if info.credentials.length && session.isAdmin}
 				{#if creds}
 					<dl class="creds">
@@ -83,6 +112,13 @@
 		{/if}
 	</div>
 {/if}
+
+<Modal title={job.title || 'Setup'} bind:open={job.open} wide>
+	<JobPanel title="" lines={job.lines} job={job.job} error={job.error} />
+	{#snippet actions()}
+		<button class="primary" onclick={() => (job.open = false)} disabled={job.active}>{job.active ? 'Working…' : 'Close'}</button>
+	{/snippet}
+</Modal>
 
 <style>
 	ul {

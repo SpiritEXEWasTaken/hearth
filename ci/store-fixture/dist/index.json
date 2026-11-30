@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "generated": 1796073065,
+  "generated": 1796079563,
   "source": "https://github.com/SpiritEXEWasTaken/hearth-store",
   "categories": [
     {
@@ -69,7 +69,7 @@
       "icon": "icons/org.example.whoami.svg",
       "icon_sha256": "de05c5a415b6cb5148753c1261178fac376c5a25b2ed079874928e1831df5798",
       "bundle": "apps/org.example.whoami.json",
-      "sha256": "77347f61bee7963ade8cb310d4ed7b36a5971ba1e13398229e2edfd569504220",
+      "sha256": "37080e3da60e77b56d92985393bb8664a3e85e35daaa6737f2caa18a745bbcd2",
       "badges": {
         "ram_mb": 16,
         "data_mb": 1,

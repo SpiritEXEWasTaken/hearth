@@ -144,6 +144,9 @@ pub struct Entry {
     /// Plain-language labels for settings on the Easy Config form, by variable name (`TZ`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fields: BTreeMap<String, FieldSpec>,
+    /// Guided setup: questions, first-run steps and a checklist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<crate::setup::Setup>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

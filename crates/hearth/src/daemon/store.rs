@@ -12,6 +12,7 @@
 //!   ones the entry marks with `show_as` on the app's page.
 
 use super::State;
+use super::db::SetupStatus;
 use super::engine::{self, InstallRequest};
 use super::jobs::{JobError, JobHandle};
 use hearth_core::proto::{self, DataDirRequest, Request};
@@ -19,6 +20,7 @@ use hearth_store::catalog::{self, Bundle, ImageInfo, Index, IndexApp};
 use hearth_store::lint::{find_vars, images_of};
 use hearth_store::model::{Entry, HttpsNeed, OptionKind};
 use hearth_store::resolve::{self, Hardware};
+use hearth_store::setup::{Library, Setup};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -408,6 +410,53 @@ pub struct Answers {
     /// Install as an add-on of this installed app.
     #[serde(default)]
     pub parent: Option<String>,
+    /// Answers to the entry's guided setup.
+    #[serde(default)]
+    pub setup: SetupAnswers,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct SetupAnswers {
+    #[serde(default)]
+    pub username: Option<String>,
+    /// Empty or missing: Hearth makes one up.
+    #[serde(default)]
+    pub password: Option<String>,
+    /// Libraries to create (default: the recognised subfolders). Empty: none.
+    #[serde(default)]
+    pub libraries: Option<Vec<Library>>,
+}
+
+/// Keeps the password out of logs.
+impl std::fmt::Debug for SetupAnswers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetupAnswers")
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "…"))
+            .field("libraries", &self.libraries)
+            .finish()
+    }
+}
+
+/// The guided setup as the install form shows it.
+#[derive(Debug, Clone, Serialize)]
+pub struct SetupView {
+    pub account: Option<AccountView>,
+    /// Library types to pick from (empty: the entry has no libraries).
+    pub library_types: Vec<String>,
+    /// Subfolders of the chosen media folder.
+    pub folders: Vec<String>,
+    /// The libraries that will be created.
+    pub libraries: Vec<Library>,
+    /// What Hearth will do after the app starts.
+    pub steps: Vec<String>,
+    pub checklist: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountView {
+    pub username: String,
+    pub min_password: usize,
 }
 
 /// One add-on as offered for an entry or an installed app.
@@ -474,6 +523,10 @@ pub struct InstallPlan {
     /// The compose file that will be written (secrets stay in `.env`).
     pub compose: String,
     pub addons: Vec<AddonView>,
+    pub setup: Option<SetupView>,
+    /// The port of the app's web page.
+    #[serde(skip)]
+    pub web_port: Option<u16>,
     #[serde(skip)]
     pub env: BTreeMap<String, String>,
     #[serde(skip)]
@@ -1118,6 +1171,25 @@ async fn plan_one(st: &State, id: &str, a: &Answers) -> Result<InstallPlan, Stri
     let used = find_vars(&compose_text);
     env.retain(|k, _| used.contains(k));
 
+    // Guided setup: the account goes into .env (unused values are kept there), so it can be
+    // shown later and the setup run again.
+    let setup = plan_setup(st, e, &a.setup, &r.answers, &mut checks).await;
+    if let (Some(spec), Some(view)) = (
+        e.setup.as_ref().and_then(|s| s.account.as_ref()),
+        setup.as_ref().and_then(|s| s.account.as_ref()),
+    ) {
+        env.insert(spec.user_var().to_string(), view.username.clone());
+        match a.setup.password.as_deref().filter(|p| !p.is_empty()) {
+            Some(p) => {
+                env.insert(spec.password_var().to_string(), p.to_string());
+                generate.remove(spec.password_var());
+            }
+            None => {
+                generate.insert(spec.password_var().to_string(), "password".to_string());
+            }
+        }
+    }
+
     // x-hearth: title, icon, web link, store details.
     let web_port = e.web.as_ref().and_then(|w| {
         w.port_env
@@ -1149,9 +1221,184 @@ async fn plan_one(st: &State, id: &str, a: &Answers) -> Result<InstallPlan, Stri
         data_dir,
         compose: final_compose,
         addons: Vec::new(),
+        setup,
+        web_port,
         env,
         generate,
     })
+}
+
+/// What the guided setup will do with these answers.
+async fn plan_setup(
+    st: &State,
+    e: &Entry,
+    a: &SetupAnswers,
+    options: &BTreeMap<String, String>,
+    checks: &mut Vec<Check>,
+) -> Option<SetupView> {
+    let s = e.setup.as_ref()?;
+    let account = s.account.as_ref().map(|spec| {
+        let username = a.username.clone().unwrap_or_else(|| spec.default_user.clone());
+        let password = a.password.as_deref().unwrap_or_default();
+        for problem in hearth_store::setup::check_account(spec, &username, password) {
+            checks.push(check("error", "setup", problem));
+        }
+        AccountView {
+            username,
+            min_password: spec.min_password,
+        }
+    });
+    let mut folders = Vec::new();
+    let mut libraries = Vec::new();
+    let mut library_types = Vec::new();
+    if let Some(spec) = &s.libraries {
+        library_types = spec.types.keys().cloned().collect();
+        // The app's own (new, empty) data folder has nothing to find.
+        if let Some(path) = options.get(&spec.option).filter(|p| p.starts_with('/')) {
+            folders = subfolders(st, path).await;
+        }
+        match &a.libraries {
+            Some(chosen) => {
+                for problem in hearth_store::setup::check_libraries(spec, chosen) {
+                    checks.push(check("error", "setup", problem));
+                }
+                for l in chosen.iter().filter(|l| !folders.contains(&l.folder)) {
+                    checks.push(check(
+                        "error",
+                        "setup",
+                        format!("The media folder has no folder named '{}'", l.folder),
+                    ));
+                }
+                libraries = chosen.clone();
+            }
+            None => libraries = hearth_store::setup::detect(spec, &folders),
+        }
+    }
+    Some(SetupView {
+        account,
+        library_types,
+        folders,
+        libraries,
+        steps: s.steps.iter().map(|x| x.name.clone()).collect(),
+        checklist: super::setup::checklist(s, None),
+    })
+}
+
+async fn subfolders(st: &State, path: &str) -> Vec<String> {
+    st.helper
+        .call(&Request::ListFolders {
+            path: path.to_string(),
+        })
+        .await
+        .ok()
+        .and_then(|v| serde_json::from_value(v.get("folders")?.clone()).ok())
+        .unwrap_or_default()
+}
+
+/// Records how a setup run went, and logs it.
+fn record_setup(
+    st: &State,
+    job: &JobHandle,
+    app: &str,
+    result: &Result<super::setup::Outcome, String>,
+    libraries: &[Library],
+) {
+    let (state, message) = match result {
+        Ok(super::setup::Outcome::Done) => ("done", "Hearth finished the first-run setup.".to_string()),
+        Ok(super::setup::Outcome::AlreadySetUp) => (
+            "existing",
+            "The app was already set up, so Hearth changed nothing. Sign in as before.".to_string(),
+        ),
+        Err(e) => ("failed", e.clone()),
+    };
+    job.log(match state {
+        "failed" => format!(
+            "warning: setup didn't finish: {message} (the app is installed; run the setup again from its page)"
+        ),
+        _ => message.clone(),
+    });
+    // Running it again on an app Hearth set up itself finds it set up: that stays "done", so
+    // the saved sign-in details (which are the right ones) keep showing.
+    let ours = st
+        .with_db(|db| db.setup_status(app))
+        .ok()
+        .flatten()
+        .is_some_and(|s| s.state == "done");
+    let (state, message) = if state == "existing" && ours {
+        (
+            "done",
+            "Already set up: there was nothing left to do.".to_string(),
+        )
+    } else {
+        (state, message)
+    };
+    let status = SetupStatus {
+        state: state.to_string(),
+        message,
+        libraries: serde_json::to_string(libraries).unwrap_or_default(),
+    };
+    if let Err(e) = st.with_db(|db| db.set_setup_status(app, &status)) {
+        job.log(format!("warning: couldn't save the setup result: {e}"));
+    }
+}
+
+/// Runs the steps with the account saved in the app's `.env`.
+async fn run_setup(
+    st: &State,
+    job: &JobHandle,
+    app: &str,
+    spec: &Setup,
+    port: u16,
+    libraries: &[Library],
+) -> Result<(), String> {
+    let (_, env_text) = engine::read_files(st, app).await?;
+    let env = crate::compose_norm::parse_env(&env_text);
+    let account = spec.account.as_ref().and_then(|a| {
+        Some(super::setup::Account {
+            username: env.get(a.user_var())?,
+            password: env.get(a.password_var())?,
+        })
+    });
+    let result = if spec.account.is_some() && account.is_none() {
+        Err("the account saved at install is missing from the app's .env".to_string())
+    } else {
+        super::setup::run(job, spec, port, account, libraries).await
+    };
+    record_setup(st, job, app, &result, libraries);
+    result.map(|_| ())
+}
+
+/// Runs an installed app's guided setup again (steps already done are skipped by the app).
+pub async fn rerun_setup(st: &State, job: &JobHandle, app: &str) -> Result<Value, JobError> {
+    let (spec, port) = setup_of(st, app)
+        .await
+        .ok_or_else(|| JobError::failed("this app has no guided setup"))?;
+    let port = port.ok_or_else(|| JobError::failed("the app has no web port"))?;
+    let libraries: Vec<Library> = st
+        .with_db(|db| db.setup_status(app))
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s.libraries).ok())
+        .unwrap_or_default();
+    run_setup(st, job, app, &spec, port, &libraries)
+        .await
+        .map_err(JobError::failed)?;
+    Ok(json!({ "app": app }))
+}
+
+/// The guided setup and web port of an app installed from the store.
+pub async fn setup_of(st: &State, app: &str) -> Option<(Setup, Option<u16>)> {
+    let (compose, _) = engine::read_files(st, app).await.ok()?;
+    let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&compose).ok()?;
+    let x = doc.get("x-hearth")?;
+    let id = x.get("store")?.get("id")?.as_str()?;
+    let (_, bundle) = st.store.bundle(id)?;
+    let port = x
+        .get("web")
+        .and_then(|w| w.get("port"))
+        .and_then(serde_yaml_ng::Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok());
+    Some((bundle.entry.setup?, port))
 }
 
 fn add_x_hearth(
@@ -1187,15 +1434,26 @@ fn add_x_hearth(
         opts.insert(k.clone().into(), v.clone().into());
     }
     store.insert("options".into(), Y::Mapping(opts));
-    let shown: Vec<Y> = e
-        .env
-        .iter()
-        .filter_map(|(k, v)| {
-            let label = v.show_as.as_ref()?;
+    let account = e.setup.as_ref().and_then(|s| s.account.as_ref());
+    let mut labels: Vec<(String, String)> = Vec::new();
+    if let Some(a) = account {
+        labels.push(("Username".into(), a.user_var().into()));
+        labels.push(("Password".into(), a.password_var().into()));
+    }
+    for (k, v) in &e.env {
+        if let Some(label) = &v.show_as
+            && !labels.iter().any(|(_, var)| var == k)
+        {
+            labels.push((label.clone(), k.clone()));
+        }
+    }
+    let shown: Vec<Y> = labels
+        .into_iter()
+        .map(|(label, var)| {
             let mut m = Mapping::new();
-            m.insert("label".into(), label.clone().into());
-            m.insert("env".into(), k.clone().into());
-            Some(Y::Mapping(m))
+            m.insert("label".into(), label.into());
+            m.insert("env".into(), var.into());
+            Y::Mapping(m)
         })
         .collect();
     if !shown.is_empty() {
@@ -1380,6 +1638,17 @@ async fn install_one(
         return Err(err);
     }
     let mut out = json!({ "app": p.name, "entry": id });
+    if let (Some(spec), Some(view)) = (&e.setup, &p.setup)
+        && !spec.steps.is_empty()
+    {
+        let ok = match p.web_port {
+            Some(port) => run_setup(st, job, &p.name, spec, port, &view.libraries)
+                .await
+                .is_ok(),
+            None => false,
+        };
+        out["setup_ok"] = json!(ok);
+    }
     if p.https {
         job.log("turning on HTTPS for the app");
         match super::app_https::turn_on(st, &p.name, actor).await {
@@ -1394,8 +1663,8 @@ async fn install_one(
             )),
         }
     }
-    let shown: Vec<&String> = e.env.values().filter_map(|v| v.show_as.as_ref()).collect();
-    if !shown.is_empty() {
+    let account = e.setup.as_ref().is_some_and(|s| s.account.is_some());
+    if account || e.env.values().any(|v| v.show_as.is_some()) {
         job.log("sign-in details are on the app's page (admins only)");
     }
     job.log(format!("{} is installed as '{}'", e.name, p.name));

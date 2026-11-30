@@ -3,7 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { get, post, errorText } from '#lib/api.ts';
-	import type { StoreEntryView, InstallPlan, HostFacts, StoreOption } from '#lib/types.ts';
+	import type { StoreEntryView, InstallPlan, HostFacts, StoreOption, Library } from '#lib/types.ts';
 	import { badges, sizeText } from '#lib/store.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import { JobRun } from '#lib/components/jobrun.svelte.ts';
@@ -29,7 +29,29 @@
 	let addons = $state<string[]>([]);
 	const parent = $derived(page.url.searchParams.get('parent') ?? undefined);
 	let showCompose = $state(false);
+	// Guided setup. `libraries` stays null (Hearth's suggestion) until one is changed.
+	let username = $state('');
+	let password = $state('');
+	let libraries = $state<Library[] | null>(null);
 	const job = new JobRun();
+
+	function setupAnswers() {
+		return { username: username || undefined, password: password || undefined, libraries: libraries ?? undefined };
+	}
+
+	const libraryNames: Record<string, string> = {
+		movies: 'Movies',
+		tvshows: 'Shows',
+		music: 'Music',
+		homevideos: 'Home videos and photos',
+		books: 'Books'
+	};
+
+	function setLibrary(folder: string, type: string) {
+		const rest = (libraries ?? plan?.setup?.libraries ?? []).filter((l) => l.folder !== folder);
+		libraries = type ? [...rest, { folder, type }] : rest;
+		replan();
+	}
 
 	async function load() {
 		try {
@@ -45,6 +67,7 @@
 			ports = Object.fromEntries(v.plan.ports.filter((p) => p.env).map((p) => [p.env as string, p.port]));
 			https = v.plan.https;
 			addons = v.plan.addons.filter((a) => a.selected).map((a) => a.entry);
+			username = v.plan.setup?.account?.username ?? '';
 			if (parent) replan();
 			error = '';
 		} catch (e) {
@@ -67,7 +90,8 @@
 					ports,
 					https,
 					addons,
-					parent
+					parent,
+					setup: setupAnswers()
 				});
 				if (mine === seq) {
 					plan = p;
@@ -94,7 +118,8 @@
 				ports: Object.fromEntries(plan!.ports.filter((p) => p.env).map((p) => [p.env as string, p.port])),
 				https,
 				addons,
-				parent
+				parent,
+				setup: setupAnswers()
 			})
 		);
 		if (done?.status === 'succeeded') {
@@ -238,6 +263,7 @@
 								value={answers[o.id] ?? ''}
 								onpick={(p) => {
 									answers[o.id] = p;
+									libraries = null;
 									replan();
 								}}
 							/>
@@ -249,12 +275,78 @@
 								const v = (ev.currentTarget as HTMLInputElement).value;
 								const dd = plan?.data_dir ?? '';
 								answers[o.id] = dd && v.startsWith(dd) ? '${APP_DATA}' + v.slice(dd.length) : v;
+								libraries = null;
 								replan();
 							}}
 						/>
 					</label>
 				{/if}
 			{/each}
+
+			{#if plan?.setup?.account}
+				<fieldset data-testid="setup-account">
+					<legend>Your account</legend>
+					<label>
+						Username
+						<input bind:value={username} oninput={replan} disabled={!session.isAdmin} autocomplete="off" />
+					</label>
+					<label>
+						Password
+						<span class="hint">
+							At least {plan.setup.account.min_password} characters. Leave empty and Hearth makes one up; you
+							can see it on the app's page.
+						</span>
+						<input
+							type="password"
+							bind:value={password}
+							oninput={replan}
+							disabled={!session.isAdmin}
+							autocomplete="new-password"
+						/>
+					</label>
+				</fieldset>
+			{/if}
+
+			{#if plan?.setup?.library_types.length}
+				<fieldset data-testid="setup-libraries">
+					<legend>Libraries</legend>
+					{#each plan.setup.folders as folder (folder)}
+						<label class="port">
+							<span>{folder}</span>
+							<select
+								aria-label={`Library type of ${folder}`}
+								value={plan.setup.libraries.find((l) => l.folder === folder)?.type ?? ''}
+								disabled={!session.isAdmin}
+								onchange={(ev) => setLibrary(folder, (ev.currentTarget as HTMLSelectElement).value)}
+							>
+								<option value="">No library</option>
+								{#each plan.setup.library_types as t (t)}
+									<option value={t}>{libraryNames[t] ?? t}</option>
+								{/each}
+							</select>
+						</label>
+					{:else}
+						<p class="hint">
+							Pick a media folder with subfolders such as Movies, Shows or Music and Hearth makes the libraries.
+							You can also add them later in the app.
+						</p>
+					{/each}
+				</fieldset>
+			{/if}
+
+			{#if plan?.setup && (plan.setup.steps.length || plan.setup.checklist.length)}
+				<div class="small" data-testid="setup-steps">
+					{#if plan.setup.steps.length}
+						<p>After it starts, Hearth does this for you: {plan.setup.steps.join(', ').toLowerCase()}.</p>
+					{/if}
+					{#if plan.setup.checklist.length}
+						<p>Left for you to do:</p>
+						<ul>
+							{#each plan.setup.checklist as line, i (i)}<li>{line}</li>{/each}
+						</ul>
+					{/if}
+				</div>
+			{/if}
 
 			{#if plan && plan.ports.some((p) => p.env && p.movable)}
 				<fieldset>

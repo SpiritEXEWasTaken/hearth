@@ -2,7 +2,7 @@
 //! checks are in the `hearth-store` tool).
 
 use crate::catalog::Source;
-use crate::model::{CATEGORIES, OptionKind, valid_id};
+use crate::model::{CATEGORIES, Entry, OptionKind, valid_id};
 use crate::resolve::{Hardware, combinations, render_compose, resolve};
 use serde_yaml_ng::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -391,6 +391,9 @@ fn lint_one(s: &Source, p: &mut dyn FnMut(String)) {
     let mut provided: BTreeSet<String> = HOST_VARS.iter().map(|s| s.to_string()).collect();
     provided.extend(e.env.keys().cloned());
     provided.extend(e.ports.iter().filter_map(|x| x.env.clone()));
+    if let Some(a) = e.setup.as_ref().and_then(|s| s.account.as_ref()) {
+        provided.extend([a.user_var().to_string(), a.password_var().to_string()]);
+    }
     let mut folder_vars = BTreeSet::new();
     for o in &e.options {
         if let Some(v) = &o.env {
@@ -565,6 +568,68 @@ fn lint_one(s: &Source, p: &mut dyn FnMut(String)) {
         }
         if !["root", "user"].contains(&d.owner.as_str()) {
             p(format!("data_dirs: owner of '{}' must be root or user", d.path));
+        }
+    }
+    lint_setup(e, p);
+}
+
+fn lint_setup(e: &Entry, p: &mut dyn FnMut(String)) {
+    use crate::setup::{CHECKLIST_VARS, LIBRARY_VARS, STEP_VARS, placeholders};
+    let Some(s) = &e.setup else {
+        return;
+    };
+    if !s.steps.is_empty() && e.web.is_none() {
+        p("setup: steps need a web page (they're sent to its port)".into());
+    }
+    if let Some(l) = &s.libraries {
+        let folder = e.option(&l.option).is_some_and(|o| o.kind == OptionKind::Folder);
+        if !folder {
+            p(format!("setup.libraries: '{}' isn't a folder option", l.option));
+        }
+        if !l.mount.starts_with('/') {
+            p("setup.libraries.mount must be a path inside the app".into());
+        }
+        if l.types.values().flatten().any(|n| n != &n.to_lowercase()) {
+            p("setup.libraries.types: folder names must be lowercase".into());
+        }
+    }
+    let local = |path: &str| path.starts_with('/') && !path.starts_with("//");
+    if let Some(n) = &s.needed {
+        if !local(&n.path) {
+            p("setup.needed.path must start with a single /".into());
+        }
+        if n.pointer.is_some() != n.equals.is_some() {
+            p("setup.needed: give both pointer and equals, or neither".into());
+        }
+    }
+    for step in &s.steps {
+        if !["GET", "POST"].contains(&step.method.as_str()) {
+            p(format!("setup step '{}': method must be GET or POST", step.name));
+        }
+        if !local(&step.path) {
+            p(format!(
+                "setup step '{}': path must start with a single /",
+                step.name
+            ));
+        }
+        if step.each_library && s.libraries.is_none() {
+            p(format!("setup step '{}': there's no setup.libraries", step.name));
+        }
+        let mut texts: Vec<String> = step.query.values().cloned().collect();
+        texts.extend(step.body.iter().map(|b| b.to_string()));
+        for var in texts.iter().flat_map(|t| placeholders(t)) {
+            let account = STEP_VARS.contains(&var) && s.account.is_some();
+            let library = LIBRARY_VARS.contains(&var) && step.each_library;
+            if !account && !library {
+                p(format!("setup step '{}': ${{{var}}} isn't available", step.name));
+            }
+        }
+    }
+    for line in &s.checklist {
+        for var in placeholders(line) {
+            if !CHECKLIST_VARS.contains(&var) {
+                p(format!("setup.checklist: ${{{var}}} isn't available"));
+            }
         }
     }
 }

@@ -49,6 +49,35 @@ fields:
   TZ: {label: Time zone, help: Used by your automations.}
 ```
 
+## Guided setup
+
+An entry with a `setup:` section asks a few questions at install and does the first-run steps once the app
+is healthy.
+
+- **Web UI:** the install form has *Your account* (username and password; an empty password gets a made-up
+  one) and *Libraries* (a type for each subfolder of the media folder, suggested from its name).
+- **CLI:** `--answer username=… --answer password=… --answer libraries=Movies:movies,Shows:tvshows`
+  (`libraries=none` for none). `--dry-run --json` shows the plan under `setup`. A password given on the
+  command line is visible to other users of the server while the command runs.
+- A failed step doesn't undo the install. The app's page says what failed and has **Run setup again**
+  (`hearth store setup <app>`). An app that was already set up (kept data) is left alone.
+
+```yaml
+setup:
+  account: {default_user: admin, min_password: 8}   # user_env/password_env: the app creates it itself
+  libraries: {option: media, mount: /media, types: {movies: [movies, films]}}
+  needed: {path: /System/Info/Public, pointer: /StartupWizardCompleted, equals: false}
+  steps:
+    - {name: Creating your account, path: /Startup/User, body: {Name: "${username}", Password: "${password}"}}
+    - {name: Adding libraries, each_library: true, path: /Library/VirtualFolders,
+       query: {name: "${library.name}", collectionType: "${library.type}", paths: "${library.path}"}}
+  checklist:
+    - "Set your router's DNS server to ${server_ip}."
+```
+
+Steps are single `GET` or `POST` requests to the app's web port on `127.0.0.1`, never scripts or other
+addresses. The password only goes into request bodies, not into logs.
+
 ## Host checks
 
 | Check | Blocks the install when… |
