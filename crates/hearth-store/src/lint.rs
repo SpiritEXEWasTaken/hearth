@@ -273,7 +273,8 @@ fn lint_one(s: &Source, p: &mut dyn FnMut(String)) {
             ));
         }
     }
-    if e.screenshots.is_empty() {
+    // Apps without a web page (a message broker, a device server) have nothing to show.
+    if e.screenshots.is_empty() && e.web.is_some() {
         p("needs at least one screenshot".into());
     }
     for shot in &e.screenshots {
