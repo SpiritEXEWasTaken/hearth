@@ -29,6 +29,7 @@ use std::time::Duration;
 
 fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
+    client::set_preview(cli.global.dry_run);
     let json = cli.global.json;
 
     let runtime = match &cli.command {

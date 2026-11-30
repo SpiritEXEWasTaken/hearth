@@ -111,20 +111,22 @@ async fn plan_app(st: &State, app: &str) -> Result<(AppReport, compose_norm::Nor
     let raw = st.helper.casaos_app(app).await?;
     let today = engine::today();
     let empty = BTreeMap::new();
-    let exists = |p: &str| std::path::Path::new(p).exists();
-    let n = compose_norm::normalize(
-        &raw,
-        &compose_norm::Options {
-            app,
-            puid: st.host.puid,
-            pgid: st.host.pgid,
-            tz: &st.host.tz,
-            sets: &empty,
-            existing_env: &empty,
-            path_exists: &exists,
-            today: &today,
-        },
-    );
+    let n = engine::normalize_on_host(st, |exists| {
+        compose_norm::normalize(
+            &raw,
+            &compose_norm::Options {
+                app,
+                puid: st.host.puid,
+                pgid: st.host.pgid,
+                tz: &st.host.tz,
+                sets: &empty,
+                existing_env: &empty,
+                path_exists: exists,
+                today: &today,
+            },
+        )
+    })
+    .await;
     let databases = postgres_services(&n.compose);
     let report = AppReport {
         app: app.to_string(),

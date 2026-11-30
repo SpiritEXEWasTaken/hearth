@@ -5,7 +5,21 @@ use hearth_core::{Error, ExitCode};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+/// Set once from `--dry-run`. A safety net for every command: while it's on, only requests that
+/// say they're previews may be sent, so a command without a preview refuses instead of acting.
+static PREVIEW: AtomicBool = AtomicBool::new(false);
+
+pub fn set_preview(on: bool) {
+    PREVIEW.store(on, Ordering::Relaxed);
+}
+
+/// Reads, and requests whose body has `"dry_run": true`.
+fn safe_in_preview(method: &http::Method, body: Option<&Value>) -> bool {
+    method == http::Method::GET || body.and_then(|b| b.get("dry_run")).and_then(Value::as_bool) == Some(true)
+}
 
 pub struct Client {
     socket: PathBuf,
@@ -42,6 +56,12 @@ impl Client {
         path: &str,
         body: Option<Value>,
     ) -> Result<T, Error> {
+        if PREVIEW.load(Ordering::Relaxed) && !safe_in_preview(&method, body.as_ref()) {
+            return Err(Error::Usage(
+                "this command can't preview, so with --dry-run nothing was changed; run it without --dry-run to do it"
+                    .into(),
+            ));
+        }
         let mut headers = Vec::new();
         if let Some(t) = &self.token {
             headers.push(("authorization", format!("Bearer {t}")));
@@ -122,4 +142,21 @@ fn load_token() -> Option<String> {
         .ok()
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_previews_get_through_dry_run() {
+        let post = http::Method::POST;
+        assert!(safe_in_preview(&http::Method::GET, None));
+        assert!(safe_in_preview(&post, Some(&json!({ "dry_run": true }))));
+        assert!(!safe_in_preview(&post, None));
+        assert!(!safe_in_preview(&post, Some(&json!({ "stop": true }))));
+        assert!(!safe_in_preview(&post, Some(&json!({ "dry_run": false }))));
+        assert!(!safe_in_preview(&http::Method::DELETE, None));
+    }
 }

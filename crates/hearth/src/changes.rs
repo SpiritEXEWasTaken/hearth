@@ -223,6 +223,23 @@ pub async fn run(cmd: &Command, g: &GlobalArgs) -> Option<Result<ExitCode, Error
         } => {
             let body = json!({ "exclude": exclude, "stop": !no_stop });
             async {
+                if g.dry_run {
+                    let mut preview = body.clone();
+                    preview["dry_run"] = json!(true);
+                    let v: Value = c
+                        .post(&format!("/v1/apps/{}/backup", enc(app)), Some(preview))
+                        .await?;
+                    dry_out(g, &v);
+                    if !g.json {
+                        let how = if *no_stop {
+                            "while it keeps running"
+                        } else {
+                            "stopping it briefly"
+                        };
+                        println!("Would back up {app}, {how}. Nothing was changed.");
+                    }
+                    return Ok(ExitCode::Ok);
+                }
                 let r: JobRef = c
                     .post(&format!("/v1/apps/{}/backup", enc(app)), Some(body))
                     .await?;

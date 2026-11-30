@@ -176,3 +176,5 @@ Each app's `images[]` entry has:
 
 `update_available` never means "the store has a different version": Hearth compares registry
 digests for *your* tag, so it can't suggest a downgrade.
+
+`--dry-run` never changes anything: a command that has no preview refuses with a usage error instead.

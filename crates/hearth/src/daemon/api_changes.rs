@@ -653,6 +653,8 @@ struct BackupBody {
     exclude: Vec<String>,
     #[serde(default = "yes")]
     stop: bool,
+    #[serde(default)]
+    dry_run: bool,
 }
 
 async fn backup(
@@ -663,6 +665,9 @@ async fn backup(
 ) -> ApiResult<Value> {
     p.require(scopes::READ)?;
     engine::require_hearth_app(&st, &app).await?;
+    if b.dry_run {
+        return ok(json!({ "would_back_up": app, "stop": b.stop, "exclude": b.exclude }));
+    }
     can_write(&p)?;
     let (st2, app2) = (st.clone(), app.clone());
     let id = st

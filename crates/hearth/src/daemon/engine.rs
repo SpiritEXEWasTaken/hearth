@@ -326,6 +326,45 @@ fn civil(z: i64) -> (i64, u32, u32) {
 
 // ----- normalisation and plans -----
 
+/// Runs a normalisation with a correct "does this path exist?". The daemon can't see `/home` and
+/// `/root` (ProtectHome), so paths it doesn't find are checked again by the helper.
+pub async fn normalize_on_host(st: &State, run: impl Fn(&dyn Fn(&str) -> bool) -> Normalized) -> Normalized {
+    let unseen = std::sync::Mutex::new(Vec::<String>::new());
+    let first = run(&|p| {
+        let here = std::path::Path::new(p).exists();
+        if !here && let Ok(mut u) = unseen.lock() {
+            u.push(p.to_string());
+        }
+        here
+    });
+    let unseen = unseen.into_inner().unwrap_or_default();
+    let mut found = std::collections::HashSet::new();
+    // The helper answers up to 50 paths at a time.
+    for chunk in unseen.chunks(50) {
+        let Ok(v) = st
+            .helper
+            .call(&Request::HostFacts {
+                paths: chunk.to_vec(),
+            })
+            .await
+        else {
+            continue;
+        };
+        for p in chunk {
+            if matches!(
+                v.pointer("/paths").and_then(|m| m.get(p)).and_then(Value::as_str),
+                Some("dir" | "file")
+            ) {
+                found.insert(p.clone());
+            }
+        }
+    }
+    if found.is_empty() {
+        return first;
+    }
+    run(&|p| found.contains(p) || std::path::Path::new(p).exists())
+}
+
 /// Normalises a compose text for `app` and builds the plan against the current files.
 pub async fn plan_apply(
     st: &State,
@@ -338,20 +377,22 @@ pub async fn plan_apply(
         .map(|(_, e)| compose_norm::parse_env(e))
         .unwrap_or_default();
     let today = today();
-    let exists = |p: &str| std::path::Path::new(p).exists();
-    let n = compose_norm::normalize(
-        new_compose,
-        &compose_norm::Options {
-            app,
-            puid: st.host.puid,
-            pgid: st.host.pgid,
-            tz: &st.host.tz,
-            sets,
-            existing_env: &existing_env,
-            path_exists: &exists,
-            today: &today,
-        },
-    );
+    let n = normalize_on_host(st, |exists| {
+        compose_norm::normalize(
+            new_compose,
+            &compose_norm::Options {
+                app,
+                puid: st.host.puid,
+                pgid: st.host.pgid,
+                tz: &st.host.tz,
+                sets,
+                existing_env: &existing_env,
+                path_exists: exists,
+                today: &today,
+            },
+        )
+    })
+    .await;
     let mut plan = ApplyPlan {
         app: app.to_string(),
         decisions: n.decisions.clone(),
