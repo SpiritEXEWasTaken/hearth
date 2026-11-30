@@ -149,6 +149,11 @@ pub struct Session {
 /// Settings with their defaults.
 pub const SETTINGS: &[(&str, &str, &str)] = &[
     (
+        "global_defaults",
+        "{}",
+        "time zone, user and group ids, language and media folders filled into every install and Easy Config form (JSON)",
+    ),
+    (
         "image_retention",
         "1",
         "rollback images kept per app service after a successful update",
@@ -665,7 +670,17 @@ impl Db {
                 SETTINGS.iter().map(|(k, _, _)| *k).collect::<Vec<_>>().join(", ")
             ));
         }
-        if key == "security_updates" {
+        let mut stored = value.to_string();
+        if key == "global_defaults" {
+            let d: hearth_store::settings::Defaults =
+                serde_json::from_str(value).map_err(|e| format!("global_defaults must be JSON: {e}"))?;
+            let zones = super::api_changes::host_zones()?;
+            let problems = d.check(&zones);
+            if !problems.is_empty() {
+                return Err(problems.join("; "));
+            }
+            stored = serde_json::to_string(&d).map_err(|e| e.to_string())?;
+        } else if key == "security_updates" {
             if !super::system::valid_schedule(value) {
                 return Err("security_updates must be 'off' or a time like 04:17".into());
             }
@@ -675,7 +690,7 @@ impl Db {
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
-                params![key, value],
+                params![key, stored],
             )
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -691,6 +706,28 @@ mod tests {
             Ok(d) => d,
             Err(e) => panic!("{e}"),
         }
+    }
+
+    #[test]
+    fn global_defaults_are_checked_and_stored_as_json() {
+        let db = db();
+        // Unknown zone and a relative folder are refused.
+        assert!(
+            db.set_setting("global_defaults", r#"{"tz":"Mars/Base"}"#)
+                .is_err()
+        );
+        assert!(
+            db.set_setting("global_defaults", r#"{"folders":{"movies":"media"}}"#)
+                .is_err()
+        );
+        assert!(db.set_setting("global_defaults", "not json").is_err());
+        // A known zone is stored in canonical form.
+        db.set_setting("global_defaults", r#"{"tz":"UTC","puid":1000,"unknown":1}"#)
+            .unwrap();
+        assert_eq!(
+            db.setting("global_defaults"),
+            r#"{"tz":"UTC","puid":1000,"pgid":null,"lang":null,"folders":{}}"#
+        );
     }
 
     #[test]

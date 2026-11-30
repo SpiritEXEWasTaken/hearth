@@ -162,6 +162,19 @@ pub fn lint(sources: &[Source]) -> Vec<(String, String)> {
 
 fn lint_one(s: &Source, p: &mut dyn FnMut(String)) {
     let e = &s.entry;
+    // Hearth reads entries leniently; the store's CI is strict about unknown fields.
+    if let Ok(text) = std::fs::read_to_string(s.dir.join("app.yaml")) {
+        match crate::model::unknown_fields(&text) {
+            Ok(fields) => {
+                for f in fields {
+                    p(format!(
+                        "app.yaml: unknown field '{f}' (a typo, or a field this tool doesn't know)"
+                    ));
+                }
+            }
+            Err(err) => p(format!("app.yaml: {err}")),
+        }
+    }
     let folder = s.dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     if !valid_id(&e.id) {
         p(format!(

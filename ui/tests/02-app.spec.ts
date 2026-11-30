@@ -10,7 +10,8 @@ test('dashboard shows widgets, tiles and other apps', async ({ page }) => {
 	await expect(page.getByText('Storage', { exact: true })).toBeVisible();
 	const tile = page.getByRole('link', { name: /^Open Whoami/ });
 	await expect(tile).toBeVisible();
-	await expect(tile).toHaveAttribute('href', /:18081\//);
+	// Plain port, or the HTTPS port if a previous run left HTTPS on for this app.
+	await expect(tile).toHaveAttribute('href', /:(18081|18443)\//);
 	await expect(page.getByRole('heading', { name: 'Other apps and services' })).toBeVisible();
 	await expect(page.getByRole('link', { name: /Ticker/ })).toBeVisible();
 	await page.screenshot({ path: 'test-results/desktop-dashboard.png', fullPage: true });
@@ -54,17 +55,19 @@ test('settings tab: edit compose, review the diff, apply, then go back in histor
 	const editor = page.getByLabel('Compose file');
 	await expect(editor).toHaveValue(/busybox/);
 	const text = await editor.inputValue();
-	await editor.fill(text.replace('sleep 2', 'sleep 3'));
+	// Toggle the sleep so the test works whether a previous run left it at 2 or 3.
+	const next = text.includes('sleep 3') ? '2' : '3';
+	await editor.fill(text.replace(/sleep [23]/, `sleep ${next}`));
 	await page.getByPlaceholder(/What did you change/).fill('slower ticks');
 	await page.getByRole('button', { name: 'Review changes' }).click();
 	const dialog = page.getByRole('dialog', { name: 'Review changes' });
-	await expect(dialog).toContainText('sleep 3');
+	await expect(dialog).toContainText(`sleep ${next}`);
 	await dialog.getByRole('button', { name: 'Apply' }).click();
 	await expect(page.getByRole('status')).toHaveText('Done.', { timeout: 120_000 });
 	await page.getByRole('button', { name: 'Close' }).last().click();
 
 	await page.getByRole('tab', { name: 'History' }).click();
-	await expect(page.getByText('slower ticks', { exact: true })).toBeVisible();
+	await expect(page.getByText('slower ticks', { exact: true }).first()).toBeVisible();
 	await page.getByRole('button', { name: 'Go back to this' }).first().click();
 	await expect(page.getByRole('dialog')).toContainText('sleep 2');
 	await page.getByRole('dialog').getByRole('button', { name: 'Go back' }).click();
@@ -91,6 +94,10 @@ test('HTTPS for an app: turn on, test, open through the proxy, turn off', async 
 	await login(page);
 	await page.goto('/apps/whoami');
 	const card = page.locator('.card').filter({ has: page.getByRole('heading', { name: 'HTTPS' }) });
+	// Start from a clean state: an earlier failed run may have left HTTPS on.
+	await expect(card.getByRole('button', { name: /Use HTTPS|Turn off/ })).toBeVisible();
+	const off = card.getByRole('button', { name: 'Turn off' });
+	if (await off.isVisible()) await off.click();
 	await expect(card.getByRole('button', { name: 'Use HTTPS' })).toBeVisible();
 	await card.getByLabel('Port').fill('18443');
 	await card.getByRole('button', { name: 'Use HTTPS' }).click();

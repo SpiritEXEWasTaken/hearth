@@ -2,10 +2,12 @@
 //! the signed catalog. Used by Hearth itself and by the `hearth-store` tool in the store's CI.
 
 pub mod catalog;
+pub mod easy;
 pub mod lint;
 pub mod merge;
 pub mod model;
 pub mod resolve;
+pub mod settings;
 pub mod site;
 
 /// Where Hearth reads the official catalog.

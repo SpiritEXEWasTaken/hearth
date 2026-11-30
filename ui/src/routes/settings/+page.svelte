@@ -7,6 +7,7 @@
 	import Modal from '#lib/components/Modal.svelte';
 	import Icon from '#lib/components/Icon.svelte';
 	import DomainCard from '#lib/components/DomainCard.svelte';
+	import DefaultsCard from './DefaultsCard.svelte';
 
 	// ----- my account -----
 	let oldPw = $state('');
@@ -315,6 +316,8 @@
 			</div>
 		</section>
 	{/if}
+
+	<DefaultsCard />
 
 	<section class="card stack">
 		<h2><Icon name="info" size={18} /> About</h2>

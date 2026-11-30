@@ -5,6 +5,7 @@
 	import type { JobRun } from '#lib/components/jobrun.svelte.ts';
 	import Modal from '#lib/components/Modal.svelte';
 	import Diff from '#lib/components/Diff.svelte';
+	import EasyConfig from './EasyConfig.svelte';
 
 	let {
 		app,
@@ -87,6 +88,9 @@
 	{/if}
 
 	{#if error}<div class="notice bad">{error}</div>{/if}
+	{#if managed}
+		<EasyConfig {app} {canChange} {job} {onchange} />
+	{/if}
 	{#if loading}
 		<div class="card muted">Loading…</div>
 	{:else}

@@ -866,9 +866,18 @@ pub async fn plan(st: &State, id: &str, a: &Answers) -> Result<InstallPlan, Stri
     }
     let render = group_gid("render").or_else(|| group_gid("video")).unwrap_or(0);
     let video = group_gid("video").unwrap_or(0);
-    env.insert("PUID".into(), st.host.puid.to_string());
-    env.insert("PGID".into(), st.host.pgid.to_string());
-    env.insert("TZ".into(), st.host.tz.clone());
+    // Global defaults (Settings) win over what the host reports.
+    let defaults: hearth_store::settings::Defaults =
+        serde_json::from_str(&st.with_db(|db| db.setting("global_defaults"))).unwrap_or_default();
+    env.insert("PUID".into(), defaults.puid.unwrap_or(st.host.puid).to_string());
+    env.insert("PGID".into(), defaults.pgid.unwrap_or(st.host.pgid).to_string());
+    env.insert(
+        "TZ".into(),
+        defaults.tz.clone().unwrap_or_else(|| st.host.tz.clone()),
+    );
+    if let Some(lang) = &defaults.lang {
+        env.insert("LANG".into(), lang.clone());
+    }
     env.insert("RENDER_GID".into(), render.to_string());
     env.insert("VIDEO_GID".into(), video.to_string());
     let mut generate = BTreeMap::new();

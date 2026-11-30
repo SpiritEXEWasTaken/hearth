@@ -45,6 +45,9 @@ pub fn routes() -> Router<State> {
         .route("/v1/apps/{id}/stop", post(stop))
         .route("/v1/apps/{id}/restart", post(restart))
         .route("/v1/apps/{id}/apply", post(apply))
+        .route("/v1/apps/{id}/easy", get(easy_fields).post(easy_config))
+        .route("/v1/timezones", get(timezones))
+        .route("/v1/ports/check", get(port_check))
         .route("/v1/apps/{id}/update", post(update))
         .route("/v1/apps/{id}/history", get(history))
         .route("/v1/apps/{id}/revert", post(revert))
@@ -384,23 +387,154 @@ async fn apply(
 ) -> ApiResult<Value> {
     p.require(scopes::READ)?;
     engine::require_hearth_app(&st, &app).await?;
-    let (cur_compose, cur_env) = current_files(&st, &app).await?;
-    let (plan, n) = engine::plan_apply(&st, &app, &b.compose, &b.sets, Some((&cur_compose, &cur_env))).await;
-    if b.dry_run {
+    apply_new_compose(&st, &p, &app, &b.compose, &b.sets, b.message, b.dry_run).await
+}
+
+/// Easy Config: one or more settings changed in the app's current compose file (see
+/// `hearth_store::easy`). Everything else in the file stays as it is. Goes through the same plan,
+/// health gate and rollback as a full compose apply.
+#[derive(Deserialize)]
+struct EasyBody {
+    changes: Vec<EasyChange>,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+#[derive(Deserialize)]
+struct EasyChange {
+    service: String,
+    /// `env:NAME`, `port:<index>` or `volume:<index>`, as listed by the form.
+    location: String,
+    value: String,
+}
+
+#[derive(Deserialize)]
+struct PortQuery {
+    port: u16,
+    /// The app being edited: its own use of the port doesn't count as a clash.
+    #[serde(default)]
+    app: Option<String>,
+}
+
+/// Is a host port free? Checks the compose files of the other Hearth apps and the ports that
+/// are listening on this server right now (`ss`).
+async fn port_check(
+    AxState(st): AxState<State>,
+    p: Principal,
+    Query(q): Query<PortQuery>,
+) -> ApiResult<Value> {
+    p.require(scopes::READ)?;
+    let (apps, _) = super::apps::list(&st).await;
+    let mut used_by = Vec::new();
+    let mut own = false;
+    for app in apps
+        .iter()
+        .filter(|a| a.summary.managed_by == hearth_core::model::ManagedBy::Hearth)
+    {
+        let Ok((compose, _)) = current_files(&st, &app.summary.id).await else {
+            continue;
+        };
+        let Ok(fields) = hearth_store::easy::fields(&compose) else {
+            continue;
+        };
+        let uses = fields.iter().any(|f| {
+            matches!(f.kind, hearth_store::easy::FieldKind::Port { .. }) && f.value == q.port.to_string()
+        });
+        if !uses {
+            continue;
+        }
+        if q.app.as_deref() == Some(app.summary.id.as_str()) {
+            own = true;
+        } else {
+            used_by.push(app.summary.title.clone());
+        }
+    }
+    // Something listening that isn't this app's own published port (ss prints the local address
+    // in the 5th column).
+    let listening = tokio::process::Command::new("ss")
+        .args(["-H", "-tuln"])
+        .output()
+        .await
+        .ok()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter_map(|l| l.split_whitespace().nth(4))
+                .any(|addr| addr.rsplit(':').next() == Some(q.port.to_string().as_str()))
+        })
+        .unwrap_or(false)
+        && !own;
+    ok(json!({
+        "port": q.port,
+        "free": used_by.is_empty() && !listening,
+        "used_by": used_by,
+        "listening": listening,
+    }))
+}
+
+/// The app's settings as typed fields (Easy Config form). Secrets are not in the compose file.
+async fn easy_fields(AxState(st): AxState<State>, p: Principal, Path(app): Path<String>) -> ApiResult<Value> {
+    p.require(scopes::READ)?;
+    engine::require_hearth_app(&st, &app).await?;
+    let (compose, _) = current_files(&st, &app).await?;
+    ok(json!(hearth_store::easy::fields(&compose).map_err(Error::Usage)?))
+}
+
+async fn easy_config(
+    AxState(st): AxState<State>,
+    p: Principal,
+    Path(app): Path<String>,
+    Json(b): Json<EasyBody>,
+) -> ApiResult<Value> {
+    p.require(scopes::READ)?;
+    engine::require_hearth_app(&st, &app).await?;
+    let (cur_compose, _) = current_files(&st, &app).await?;
+    let mut compose = cur_compose;
+    for c in &b.changes {
+        compose = hearth_store::easy::set_value(&compose, &c.service, &c.location, &c.value)
+            .map_err(Error::Usage)?;
+    }
+    let message = b
+        .message
+        .unwrap_or_else(|| "changed settings (Easy Config)".into());
+    apply_new_compose(
+        &st,
+        &p,
+        &app,
+        &compose,
+        &BTreeMap::new(),
+        Some(message),
+        b.dry_run,
+    )
+    .await
+}
+
+async fn apply_new_compose(
+    st: &State,
+    p: &Principal,
+    app: &str,
+    compose: &str,
+    sets: &BTreeMap<String, String>,
+    message: Option<String>,
+    dry_run: bool,
+) -> ApiResult<Value> {
+    let (cur_compose, cur_env) = current_files(st, app).await?;
+    let (plan, n) = engine::plan_apply(st, app, compose, sets, Some((&cur_compose, &cur_env))).await;
+    if dry_run {
         return ok(json!(plan));
     }
-    can_write(&p)?;
+    can_write(p)?;
     if !plan.errors.is_empty() {
         return Err(Error::Usage(plan.errors.join("; ")).into());
     }
     let env_text = crate::compose_norm::render_env(&n.env).map_err(Error::Usage)?;
-    let message = b.message.unwrap_or_else(|| "applied a new compose file".into());
-    let (st2, app2, who) = (st.clone(), app.clone(), actor(&p));
-    let id = st
-        .jobs
-        .start(&st, "apply", &app, &actor(&p), move |job| async move {
-            engine::apply_files(&st2, &job, &app2, &n.compose, &env_text, &message, &who).await
-        });
+    let message = message.unwrap_or_else(|| "applied a new compose file".into());
+    let (st2, app2, who) = (st.clone(), app.to_string(), actor(p));
+    let id = st.jobs.start(st, "apply", app, &actor(p), move |job| async move {
+        engine::apply_files(&st2, &job, &app2, &n.compose, &env_text, &message, &who).await
+    });
     ok(json!(JobRef { job: id }))
 }
 
@@ -736,6 +870,27 @@ async fn get_job(
 async fn list_jobs(AxState(st): AxState<State>, p: Principal) -> ApiResult<Vec<Job>> {
     p.require(scopes::READ)?;
     ok(st.jobs.list())
+}
+
+/// Zone names from the host's tzdata: used to check defaults and for the time zone picker.
+pub fn host_zones() -> Result<Vec<String>, String> {
+    let text = std::fs::read_to_string("/usr/share/zoneinfo/tzdata.zi")
+        .map_err(|e| format!("cannot read the time zone list: {e}"))?;
+    Ok(hearth_store::settings::zones_from_tzdata(&text))
+}
+
+/// The server's own zone (`timedatectl`) and every zone, for the picker.
+async fn timezones(p: Principal) -> ApiResult<Value> {
+    p.require(scopes::READ)?;
+    let server = tokio::process::Command::new("timedatectl")
+        .args(["show", "--property=Timezone", "--value"])
+        .output()
+        .await
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    ok(json!({ "server": server, "zones": host_zones().map_err(Error::Usage)? }))
 }
 
 async fn get_settings(AxState(st): AxState<State>, p: Principal) -> ApiResult<Value> {

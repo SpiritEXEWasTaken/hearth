@@ -50,16 +50,18 @@ test('Home Assistant over HTTPS: turn on, fix the proxy trust, open it', async (
 		if (!/doesn't answer/.test(result)) break;
 		await page.waitForTimeout(5000);
 	}
-	expect(result).toContain('refuses requests through a proxy');
-
-	await card.getByRole('button', { name: 'Fix it' }).click();
-	const d = page.getByRole('dialog', { name: /Let Home Assistant work through HTTPS/ });
-	await expect(d).toContainText('trusted_proxies');
-	await d.getByRole('button', { name: 'Change and restart' }).click();
-	await expect(page.getByRole('status').filter({ hasText: /Done\.|didn't work|failed/ })).toHaveText('Done.', {
-		timeout: 300_000
-	});
-	await page.getByRole('button', { name: 'Close' }).last().click();
+	// Before the fix HA refuses the proxy; a VM where the fix was already applied says it works.
+	expect(result).toMatch(/refuses requests through a proxy|Works/);
+	if (!result.includes('Works')) {
+		await card.getByRole('button', { name: 'Fix it' }).click();
+		const d = page.getByRole('dialog', { name: /Let Home Assistant work through HTTPS/ });
+		await expect(d).toContainText('trusted_proxies');
+		await d.getByRole('button', { name: 'Change and restart' }).click();
+		await expect(page.getByRole('status').filter({ hasText: /Done\.|didn't work|failed/ })).toHaveText('Done.', {
+			timeout: 300_000
+		});
+		await page.getByRole('button', { name: 'Close' }).last().click();
+	}
 	for (let i = 0; i < 40; i++) {
 		await card.getByRole('button', { name: 'Test' }).click();
 		result = (await card.getByRole('status').textContent()) ?? '';

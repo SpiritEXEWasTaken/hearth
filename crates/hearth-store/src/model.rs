@@ -1,11 +1,67 @@
 //! The store entry format: `apps/<id>/app.yaml` in the store repository.
 //!
-//! Unknown fields are rejected, so a typo in an entry fails the store's CI instead of being
-//! silently ignored. `schema/app.schema.json` in the store repo describes the same format for
-//! editors; this file is the authority.
+//! Hearth reads entries leniently: unknown fields are ignored, so a catalog that uses a field
+//! newer than this build still loads. The store's CI (`hearth-store lint`) is strict instead:
+//! it rejects unknown fields with [`unknown_fields`], so a typo fails before publishing.
+//! `schema/app.schema.json` in the store repo describes the same format for editors; this file
+//! is the authority.
 
 use serde::{Deserialize, Serialize};
+use serde_yaml_ng::Value;
 use std::collections::BTreeMap;
+
+/// Field names in `app.yaml` (as paths like `requirements.ram_mb` or `ports[0].port`) that this
+/// build doesn't know. Empty when the text has only known fields. Empty values (null, `[]`, `{}`)
+/// don't count, since the typed model drops them on the way back.
+pub fn unknown_fields(text: &str) -> Result<Vec<String>, String> {
+    let src: Value = serde_yaml_ng::from_str(text).map_err(|e| e.to_string())?;
+    let entry: Entry = serde_yaml_ng::from_str(text).map_err(|e| e.to_string())?;
+    let back = serde_yaml_ng::to_value(&entry).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    walk(&src, &back, "", &mut out);
+    Ok(out)
+}
+
+fn walk(src: &Value, back: &Value, path: &str, out: &mut Vec<String>) {
+    match (src, back) {
+        (Value::Mapping(s), Value::Mapping(b)) => {
+            for (k, v) in s {
+                let key = match k {
+                    Value::String(k) => k.clone(),
+                    other => serde_yaml_ng::to_string(other)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string(),
+                };
+                let here = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                match b.get(k) {
+                    Some(bv) => walk(v, bv, &here, out),
+                    None if !is_empty(v) => out.push(here),
+                    None => {}
+                }
+            }
+        }
+        (Value::Sequence(s), Value::Sequence(b)) => {
+            for (i, (sv, bv)) in s.iter().zip(b.iter()).enumerate() {
+                walk(sv, bv, &format!("{path}[{i}]"), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_empty(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::Sequence(s) => s.is_empty(),
+        Value::Mapping(m) => m.is_empty(),
+        _ => false,
+    }
+}
 
 /// Store categories. The store page shows them in this order.
 pub const CATEGORIES: &[(&str, &str)] = &[
@@ -27,7 +83,6 @@ pub const CATEGORIES: &[(&str, &str)] = &[
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct Entry {
     /// Reverse-domain id, e.g. `org.jellyfin.jellyfin`. Never changes once published.
     pub id: String,
@@ -81,7 +136,6 @@ pub struct Entry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct Upstream {
     pub website: String,
     pub source: String,
@@ -90,7 +144,6 @@ pub struct Upstream {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct Screenshot {
     /// File in the entry folder (`screenshots/1.webp`).
     pub file: String,
@@ -115,7 +168,6 @@ pub enum HttpsNeed {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct WebSpec {
     pub service: String,
     /// The `ports` entry (by its env variable) that serves the web page. Omit for host networking,
@@ -158,7 +210,6 @@ pub enum GpuUse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct Requirements {
     /// RAM the app needs to run at all (all its containers, MB).
     pub ram_mb: u64,
@@ -194,7 +245,6 @@ impl Protocol {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct PortSpec {
     /// The `.env` variable the compose file uses for the host port (`WEB_PORT`). Omit for host
     /// networking, where the port is fixed.
@@ -212,7 +262,6 @@ pub struct PortSpec {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct EnvSpec {
     /// A fixed value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -242,7 +291,6 @@ pub enum OptionKind {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct OptionSpec {
     pub id: String,
     pub kind: OptionKind,
@@ -264,7 +312,6 @@ pub struct OptionSpec {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct Choice {
     pub id: String,
     pub label: String,
@@ -279,7 +326,6 @@ pub struct Choice {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-#[serde(deny_unknown_fields)]
 pub struct Effect {
     /// Variant overlays (`variants/<name>.yaml`) merged onto the base compose, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -290,7 +336,6 @@ pub struct Effect {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct DataDir {
     /// Path below `${APP_DATA}` (`config`, `library`).
     pub path: String,
@@ -350,4 +395,51 @@ pub fn valid_id(id: &str) -> bool {
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
                 && !p.starts_with('-')
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ENTRY: &str = r#"
+id: org.example.app
+name: Example
+summary: s
+description: d
+category: media
+upstream: {website: "https://e.org", source: "https://github.com/e/e"}
+license: MIT
+icon: icon.svg
+app_name: example
+requirements: {ram_mb: 100, data_mb: 10, architectures: [amd64]}
+env:
+  FIXED: {value: "1"}
+"#;
+
+    #[test]
+    fn known_fields_pass() {
+        assert_eq!(unknown_fields(ENTRY), Ok(vec![]));
+    }
+
+    #[test]
+    fn unknown_fields_are_reported_by_path_but_still_parse() {
+        let text = format!(
+            "{}future_field: 1\n",
+            ENTRY.replace("architectures: [amd64]}", "architectures: [amd64], gpu_hint: x}")
+        );
+        let found = unknown_fields(&text).unwrap();
+        assert_eq!(
+            found,
+            vec!["requirements.gpu_hint".to_string(), "future_field".to_string()]
+        );
+        // Hearth's own read still works with the unknown fields present.
+        let entry: Entry = serde_yaml_ng::from_str(&text).unwrap();
+        assert_eq!(entry.id, "org.example.app");
+    }
+
+    #[test]
+    fn empty_values_are_not_unknown() {
+        let text = format!("{ENTRY}tags: []\nnotice: ~\n");
+        assert_eq!(unknown_fields(&text), Ok(vec![]));
+    }
 }

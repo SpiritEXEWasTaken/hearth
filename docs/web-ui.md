@@ -121,3 +121,13 @@ npm run check && npm run build                   # what CI runs; cargo embeds ui
 End-to-end tests: see [ui/tests/README.md](../ui/tests/README.md) (CI runs them as `ci/e2e.sh`). The
 System tests (`tests/04-system.spec.ts`) really install packages and updates, so they only run against a
 throwaway VM: `HEARTH_SYSTEM_URL=https://<vm> HEARTH_SYSTEM_SETUP_CODE=<code> npx playwright test --project system`.
+
+## Easy Config and defaults
+
+An app's **Settings** tab shows a form above the compose file: ports (with a "is it free?" check), folders,
+switches, hidden secrets, user and group ids, and the time zone (searchable, with this server's zone on top).
+**Review changes** shows what will change in plain words before anything is applied, and only those values
+are edited in the compose file.
+
+**Settings → Defaults** holds values you set once (time zone, PUID, PGID, language, media folders). Install
+and Easy Config forms offer them.
