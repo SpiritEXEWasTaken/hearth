@@ -133,6 +133,31 @@ pub struct Entry {
     /// Things to know after installing, shown on the app's page (plain text lines).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after_install: Vec<String>,
+    /// Companion apps offered at install time and later; each is its own store entry and is
+    /// installed as its own app, linked to this one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addons: Vec<AddonSpec>,
+    /// Plain-language labels for settings on the Easy Config form, by variable name (`TZ`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, FieldSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AddonSpec {
+    /// The add-on's store entry id.
+    pub entry: String,
+    /// Shown next to the checkbox ("For Matter devices").
+    pub reason: String,
+    /// Ticked when the install form opens.
+    #[serde(default)]
+    pub default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FieldSpec {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

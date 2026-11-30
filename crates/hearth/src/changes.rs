@@ -211,7 +211,11 @@ pub async fn run(cmd: &Command, g: &GlobalArgs) -> Option<Result<ExitCode, Error
             sets,
             no_start,
         } => install(&c, g, name, file, sets, *no_start).await,
-        Command::Uninstall { app, delete_data } => uninstall(&c, g, app, *delete_data).await,
+        Command::Uninstall {
+            app,
+            delete_data,
+            with_addons,
+        } => uninstall_all(&c, g, app, *delete_data, *with_addons).await,
         Command::Backup {
             app,
             exclude,
@@ -646,6 +650,37 @@ async fn install(
     // The job itself reports the decisions and warnings.
     let r: JobRef = c.post("/v1/apps", Some(body)).await?;
     follow(c, g, r).await
+}
+
+/// Uninstalls an app, and with `--with-addons` its add-ons first.
+async fn uninstall_all(
+    c: &Client,
+    g: &GlobalArgs,
+    app: &str,
+    delete_data: bool,
+    with_addons: bool,
+) -> Result<ExitCode, Error> {
+    let v: Value = c.get(&format!("/v1/apps/{}/addons", enc(app))).await?;
+    let addons: Vec<&str> = v["installed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if with_addons {
+        for a in &addons {
+            let code = uninstall(c, g, a, delete_data).await?;
+            if code != ExitCode::Ok {
+                return Ok(code);
+            }
+        }
+    } else if !addons.is_empty() && !g.json {
+        println!(
+            "Its add-ons stay installed: {} (--with-addons removes them too).",
+            addons.join(", ")
+        );
+    }
+    uninstall(c, g, app, delete_data).await
 }
 
 async fn uninstall(c: &Client, g: &GlobalArgs, app: &str, delete_data: bool) -> Result<ExitCode, Error> {

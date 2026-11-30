@@ -113,6 +113,11 @@ const MIGRATIONS: &[&str] = &[
         entry TEXT NOT NULL,
         linked_at INTEGER NOT NULL
      );",
+    // 8: add-ons: which app was added for which other app
+    "CREATE TABLE app_addons (
+        app TEXT PRIMARY KEY,
+        parent TEXT NOT NULL
+     );",
 ];
 
 /// An app served over HTTPS by Hearth.
@@ -605,6 +610,9 @@ impl Db {
 
     pub fn forget_app(&self, app: &str) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM app_state WHERE app = ?1", [app])?;
+        // Its add-ons stay installed; they just aren't anyone's add-on any more.
+        self.conn
+            .execute("DELETE FROM app_addons WHERE app = ?1 OR parent = ?1", [app])?;
         Ok(())
     }
 
@@ -638,6 +646,25 @@ impl Db {
                 .conn
                 .execute("DELETE FROM store_links WHERE app = ?1", [app])?,
         };
+        Ok(())
+    }
+
+    // ----- add-ons -----
+
+    /// (add-on app, parent app) pairs.
+    pub fn addons(&self) -> rusqlite::Result<Vec<(String, String)>> {
+        let mut q = self
+            .conn
+            .prepare("SELECT app, parent FROM app_addons ORDER BY app")?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    pub fn set_addon(&self, app: &str, parent: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO app_addons (app, parent) VALUES (?1, ?2)",
+            params![app, parent],
+        )?;
         Ok(())
     }
 

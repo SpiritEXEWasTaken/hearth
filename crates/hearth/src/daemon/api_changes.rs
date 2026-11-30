@@ -47,6 +47,7 @@ pub fn routes() -> Router<State> {
         .route("/v1/apps/{id}/apply", post(apply))
         .route("/v1/apps/{id}/easy", get(easy_fields).post(easy_config))
         .route("/v1/timezones", get(timezones))
+        .route("/v1/folders", get(folders))
         .route("/v1/ports/check", get(port_check))
         .route("/v1/apps/{id}/update", post(update))
         .route("/v1/apps/{id}/history", get(history))
@@ -479,7 +480,9 @@ async fn easy_fields(AxState(st): AxState<State>, p: Principal, Path(app): Path<
     p.require(scopes::READ)?;
     engine::require_hearth_app(&st, &app).await?;
     let (compose, _) = current_files(&st, &app).await?;
-    ok(json!(hearth_store::easy::fields(&compose).map_err(Error::Usage)?))
+    let mut fields = json!(hearth_store::easy::fields(&compose).map_err(Error::Usage)?);
+    super::api_store::label_fields(&st, &app, &mut fields).await;
+    ok(fields)
 }
 
 async fn easy_config(
@@ -870,6 +873,29 @@ async fn get_job(
 async fn list_jobs(AxState(st): AxState<State>, p: Principal) -> ApiResult<Vec<Job>> {
     p.require(scopes::READ)?;
     ok(st.jobs.list())
+}
+
+#[derive(Deserialize)]
+struct FolderQuery {
+    #[serde(default)]
+    path: Option<String>,
+}
+
+/// One level of the server's folders, for the folder picker. Names only; admins only, since it
+/// shows what's on the disk.
+async fn folders(
+    AxState(st): AxState<State>,
+    p: Principal,
+    Query(q): Query<FolderQuery>,
+) -> ApiResult<Value> {
+    can_write(&p)?;
+    let path = q.path.unwrap_or_else(|| "/".into());
+    let v = st
+        .helper
+        .call(&Request::ListFolders { path })
+        .await
+        .map_err(|e| Error::Usage(e.to_string()))?;
+    ok(v)
 }
 
 /// Zone names from the host's tzdata: used to check defaults and for the time zone picker.

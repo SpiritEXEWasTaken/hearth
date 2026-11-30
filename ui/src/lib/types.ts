@@ -367,7 +367,21 @@ export type InstallPlan = {
 	https: boolean;
 	data_dir: string;
 	compose: string;
+	addons: AddonView[];
 };
+
+export type AddonView = {
+	entry: string;
+	name: string;
+	summary: string;
+	reason: string;
+	selected: boolean;
+	existing: string | null;
+	app: string | null;
+	problems: string[];
+};
+
+export type AppAddons = { parent: string | null; installed: string[]; addons: AddonView[] };
 
 export type StoreEntryView = {
 	app: StoreApp & { badges: StoreBadges };

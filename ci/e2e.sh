@@ -8,7 +8,7 @@ mkdir -p "$T/lib" "$T/backups" "$T/state"
 cleanup() {
     kill "${DP:-}" "${HP:-}" "${SP:-}" 2>/dev/null || true
     docker rm -f e2e-pebble e2e-challtestsrv >/dev/null 2>&1 || true
-    for p in whoami whoami-2 ticker easytest; do docker compose -p "$p" down -v >/dev/null 2>&1 || true; done
+    for p in whoami whoami-2 helper ticker easytest; do docker compose -p "$p" down -v >/dev/null 2>&1 || true; done
     echo "--- daemon log"; tail -50 "$T/daemon.log" || true
     echo "--- helper log"; tail -30 "$T/helper.log" || true
 }

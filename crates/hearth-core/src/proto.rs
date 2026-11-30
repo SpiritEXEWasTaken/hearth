@@ -118,6 +118,10 @@ pub enum Request {
     HostFacts {
         paths: Vec<String>,
     },
+    /// Read-only: the folders (names only) inside one folder, for the folder picker.
+    ListFolders {
+        path: String,
+    },
     /// Creates the app's data folder (`<data root>/<app>`) and the given folders below it
     /// (relative paths only), owned by root or by `uid:gid`. Existing folders are left alone.
     /// Answers `{"root": "<data root>/<app>"}`.

@@ -8,7 +8,7 @@ test('store lists the catalog, searches and filters', async ({ page }) => {
 	await login(page);
 	await apiAs(page, 'POST', '/v1/store/refresh', {});
 	await page.goto('/store');
-	await expect(page.getByTestId('store-card')).toHaveCount(2);
+	await expect(page.getByTestId('store-card')).toHaveCount(3);
 	await expect(page.getByText('signed and checked by Hearth')).toBeVisible();
 	await page.getByLabel('Search the store').fill('request');
 	await expect(page.getByTestId('store-card')).toHaveCount(1);
@@ -36,6 +36,7 @@ test('install a store app with an option, then see its notes and sign-in details
 	await expect(page.getByLabel('Name on this server')).toHaveValue('whoami-2');
 	await page.getByLabel('Verbose logging').check();
 	await expect(page.getByTestId('host-checks')).toContainText('Web page: port 18082/tcp is free');
+	await page.getByTestId('addons').getByRole('checkbox').check();
 	await page.getByTestId('install-button').click();
 	await page.waitForURL(/\/apps\/whoami-2\?installed=1/, { timeout: 180_000 });
 	const card = page.getByTestId('store-card');
@@ -43,6 +44,14 @@ test('install a store app with an option, then see its notes and sign-in details
 	await expect(card).toContainText('Open the page to see your request.');
 	await card.getByRole('button', { name: 'Show sign-in details' }).click();
 	await expect(card).toContainText('Secret word');
+	const addons = page.getByTestId('addons-card');
+	await expect(addons).toContainText('Installed: helper');
+	await page.goto('/apps/helper');
+	await expect(page.getByTestId('addons-card')).toContainText('An add-on of whoami-2');
+	const fields = await apiAs(page, 'GET', '/v1/apps/whoami-2/easy');
+	expect(JSON.stringify(fields)).toContain('Server name');
+	const folders = await apiAs(page, 'GET', '/v1/folders?path=/usr');
+	expect(folders.data.folders).toContain('share');
 	const compose = await apiAs(page, 'GET', '/v1/apps/whoami-2/compose');
 	expect(JSON.stringify(compose)).toContain('--verbose');
 	await page.goto('/store');
@@ -51,6 +60,10 @@ test('install a store app with an option, then see its notes and sign-in details
 
 test('remove the store app again', async ({ page }) => {
 	await login(page);
+	const h = await apiAs(page, 'POST', '/v1/apps/helper/uninstall', { delete_data: true });
+	expect((await waitJob(page.request, h.data.job)).status).toBe('succeeded');
+	const left = await apiAs(page, 'GET', '/v1/apps/whoami-2/addons');
+	expect(left.data.installed).toEqual([]);
 	const r = await apiAs(page, 'POST', '/v1/apps/whoami-2/uninstall', { delete_data: true });
 	const job = await waitJob(page.request, r.data.job);
 	expect(job.status).toBe('succeeded');

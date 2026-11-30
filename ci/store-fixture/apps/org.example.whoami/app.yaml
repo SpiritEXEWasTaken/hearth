@@ -29,5 +29,9 @@ options:
       - {id: verbose, label: Verbose logging, variants: [verbose]}
 data_dirs:
   - {path: data}
+addons:
+  - {entry: org.example.helper, reason: Keeps the test app company}
+fields:
+  WHOAMI_NAME: {label: Server name, help: Shown on the test page.}
 after_install:
   - Open the page to see your request.

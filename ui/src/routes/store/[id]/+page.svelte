@@ -10,6 +10,7 @@
 	import Icon from '#lib/components/Icon.svelte';
 	import Modal from '#lib/components/Modal.svelte';
 	import JobPanel from '#lib/components/JobPanel.svelte';
+	import FolderPicker from '#lib/components/FolderPicker.svelte';
 
 	const id = $derived(page.params.id ?? '');
 	let view = $state<StoreEntryView | null>(null);
@@ -24,6 +25,9 @@
 	let answers = $state<Record<string, string>>({});
 	let ports = $state<Record<string, number>>({});
 	let https = $state(false);
+	// Chosen add-ons (store ids), and the app this is being added to (?parent=).
+	let addons = $state<string[]>([]);
+	const parent = $derived(page.url.searchParams.get('parent') ?? undefined);
 	let showCompose = $state(false);
 	const job = new JobRun();
 
@@ -40,6 +44,8 @@
 			answers = { ...v.plan.answers };
 			ports = Object.fromEntries(v.plan.ports.filter((p) => p.env).map((p) => [p.env as string, p.port]));
 			https = v.plan.https;
+			addons = v.plan.addons.filter((a) => a.selected).map((a) => a.entry);
+			if (parent) replan();
 			error = '';
 		} catch (e) {
 			error = errorText(e);
@@ -59,7 +65,9 @@
 					name,
 					options: answers,
 					ports,
-					https
+					https,
+					addons,
+					parent
 				});
 				if (mine === seq) {
 					plan = p;
@@ -84,7 +92,9 @@
 				name: plan!.name,
 				options: answers,
 				ports: Object.fromEntries(plan!.ports.filter((p) => p.env).map((p) => [p.env as string, p.port])),
-				https
+				https,
+				addons,
+				parent
 			})
 		);
 		if (done?.status === 'succeeded') {
@@ -120,6 +130,9 @@
 		</div>
 	</header>
 
+	{#if parent}
+		<div class="notice">Installing as an add-on of <a href={`/apps/${encodeURIComponent(parent)}`}>{parent}</a>.</div>
+	{/if}
 	{#if view.installed.length}
 		<div class="notice ok">
 			Installed here as
@@ -220,6 +233,15 @@
 					<label>
 						{o.label}
 						{#if o.help}<span class="hint">{o.help}</span>{/if}
+						{#if o.kind === 'folder' && session.isAdmin}
+							<FolderPicker
+								value={answers[o.id] ?? ''}
+								onpick={(p) => {
+									answers[o.id] = p;
+									replan();
+								}}
+							/>
+						{/if}
 						<input
 							value={(answers[o.id] ?? '').replace('${APP_DATA}', plan?.data_dir ?? '')}
 							disabled={!session.isAdmin}
@@ -269,6 +291,34 @@
 						</span>
 					</span>
 				</label>
+			{/if}
+
+			{#if !parent && plan?.addons.length}
+				<fieldset data-testid="addons">
+					<legend>Add-ons</legend>
+					{#each plan.addons as a (a.entry)}
+						<label class="check">
+							<input
+								type="checkbox"
+								checked={addons.includes(a.entry)}
+								disabled={!session.isAdmin}
+								onchange={(ev) => {
+									addons = (ev.currentTarget as HTMLInputElement).checked
+										? [...addons, a.entry]
+										: addons.filter((x) => x !== a.entry);
+									replan();
+								}}
+							/>
+							<span>
+								{a.name}
+								<span class="hint">{a.reason}</span>
+								{#if a.existing}
+									<span class="hint">Already running as “{a.existing}”: it gets linked, not installed again.</span>
+								{/if}
+							</span>
+						</label>
+					{/each}
+				</fieldset>
 			{/if}
 
 			<div class="checks" aria-live="polite" data-testid="host-checks">

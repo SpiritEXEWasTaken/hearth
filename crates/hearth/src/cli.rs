@@ -86,6 +86,9 @@ pub enum Command {
         /// Also delete its named volumes and data folders under /DATA/AppData/<app>.
         #[arg(long)]
         delete_data: bool,
+        /// Also uninstall the add-ons installed for it.
+        #[arg(long)]
+        with_addons: bool,
     },
     /// Back up an app's files and data (stops it briefly unless --no-stop).
     Backup {
@@ -179,7 +182,20 @@ pub enum StoreCmd {
         /// Don't turn on HTTPS, even if the app needs it.
         #[arg(long)]
         no_https: bool,
+        /// Also set up this add-on (store id or name). Repeat for several.
+        #[arg(long = "addon", value_name = "ADDON", conflicts_with = "no_addons")]
+        addons: Vec<String>,
+        /// No add-ons, not even the ones the entry ticks.
+        #[arg(long)]
+        no_addons: bool,
+        /// Install as an add-on of this installed app.
+        #[arg(long, value_name = "APP")]
+        parent: Option<String>,
     },
+    /// The add-ons of an installed app: what's offered and what's there.
+    Addons { app: String },
+    /// Use an already running app as an add-on of another (no second copy).
+    LinkAddon { app: String, addon_app: String },
     /// Link an installed app to its store entry (shows the entry's notes; nothing else changes).
     Link { app: String, entry: String },
     /// Remove a link made with `hearth store link`.

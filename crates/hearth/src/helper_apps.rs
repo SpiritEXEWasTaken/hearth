@@ -580,6 +580,32 @@ pub async fn host_facts(cfg: &HelperConfig, paths: &[String]) -> Result<Value, S
     Ok(json!({ "paths": kinds, "docker_root": root, "docker_free_mb": free_mb, "nvidia_runtime": nvidia }))
 }
 
+/// The folders inside `path` (names only, no files, no hidden folders). Symlinks to folders
+/// are listed; the answer's `path` is the resolved one.
+pub fn list_folders(path: &str) -> Result<Value, String> {
+    const LIMIT: usize = 1000;
+    if !path.starts_with('/') {
+        return Err("give a full path starting with /".into());
+    }
+    let real = fs::canonicalize(path).map_err(|e| format!("can't open {path}: {e}"))?;
+    let read = fs::read_dir(&real).map_err(|e| format!("can't open {path}: {e}"))?;
+    let mut folders: Vec<String> = read
+        .filter_map(|e| e.ok())
+        .filter(|e| fs::metadata(e.path()).is_ok_and(|m| m.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| !n.starts_with('.'))
+        .collect();
+    folders.sort_by_key(|n| n.to_lowercase());
+    let truncated = folders.len() > LIMIT;
+    folders.truncate(LIMIT);
+    Ok(json!({
+        "path": real.to_string_lossy(),
+        "parent": real.parent().map(|p| p.to_string_lossy().into_owned()),
+        "folders": folders,
+        "truncated": truncated,
+    }))
+}
+
 /// Creates `<data root>/<app>` and folders below it for a new app.
 pub fn prepare_data(
     cfg: &HelperConfig,

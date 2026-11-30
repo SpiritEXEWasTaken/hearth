@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "generated": 1795703111,
+  "generated": 1796073065,
   "source": "https://github.com/SpiritEXEWasTaken/hearth-store",
   "categories": [
     {
@@ -13,6 +13,30 @@
     }
   ],
   "apps": [
+    {
+      "id": "org.example.helper",
+      "name": "Helper",
+      "summary": "A companion for the test app (store test entry)",
+      "category": "other",
+      "app_name": "helper",
+      "icon": "icons/org.example.helper.svg",
+      "icon_sha256": "de05c5a415b6cb5148753c1261178fac376c5a25b2ed079874928e1831df5798",
+      "bundle": "apps/org.example.helper.json",
+      "sha256": "bb8699253f4513d095723c22c9db908a88e1904f6b0e1c8686e9661b3a912028",
+      "badges": {
+        "ram_mb": 16,
+        "data_mb": 1,
+        "architectures": [
+          "amd64",
+          "arm64"
+        ],
+        "gpu": "none",
+        "https": "no",
+        "host_network": false,
+        "notice": false,
+        "screenshots": 1
+      }
+    },
     {
       "id": "org.example.dnsblock",
       "name": "Port Clash",
@@ -45,7 +69,7 @@
       "icon": "icons/org.example.whoami.svg",
       "icon_sha256": "de05c5a415b6cb5148753c1261178fac376c5a25b2ed079874928e1831df5798",
       "bundle": "apps/org.example.whoami.json",
-      "sha256": "1598d9d49feea3ae7739af48b12a69a894d1e186e54ae6664199edb707619e09",
+      "sha256": "77347f61bee7963ade8cb310d4ed7b36a5971ba1e13398229e2edfd569504220",
       "badges": {
         "ram_mb": 16,
         "data_mb": 1,

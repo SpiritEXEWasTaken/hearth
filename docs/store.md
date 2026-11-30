@@ -25,6 +25,28 @@ One entry per app; GPU builds, editions and optional parts are options of that e
   OCR language), **folders** (where your media is: default under the app's data folder, other folders must
   exist) and **ports** (a taken port moves to the next free one, except ports devices need, like DNS 53).
 
+## Add-ons
+
+An entry can list companion apps (`addons:`). The install form offers them as checkboxes; the CLI takes
+`--addon <app>` (repeat) or `--no-addons`. Each add-on is its own app with its own updates and rollback, linked
+to its parent. A failing add-on doesn't undo the parent.
+
+- Later: the app's **Add-ons** card, or `hearth store addons <app>` and
+  `hearth store install <addon> --parent <app>`.
+- An add-on that's already running (an app linked to that entry, or a single-container app on its main image)
+  is linked instead of installed twice: automatically at install, or with `hearth store link-addon <app> <running>`.
+- Uninstalling the parent keeps the add-ons; `hearth uninstall <app> --with-addons` removes them too.
+
+## Folders and labels
+
+Folder fields (install form and Easy Config) have **Browse…** (admins; folder names only, hidden folders
+left out). Entries can label settings for Easy Config:
+
+```yaml
+fields:
+  TZ: {label: Time zone, help: Used by your automations.}
+```
+
 ## Host checks
 
 | Check | Blocks the install when… |

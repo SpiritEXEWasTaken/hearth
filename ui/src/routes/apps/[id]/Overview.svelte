@@ -4,6 +4,7 @@
 	import { bytes } from '#lib/format.ts';
 	import HttpsCard from './HttpsCard.svelte';
 	import StoreCard from './StoreCard.svelte';
+	import AddonsCard from './AddonsCard.svelte';
 	import { page } from '$app/state';
 	let {
 		app,
@@ -64,6 +65,7 @@
 
 		{#if app.kind === 'compose'}
 			<StoreCard {app} justInstalled={page.url.searchParams.has('installed')} />
+			{#key app.id}<AddonsCard {app} />{/key}
 		{/if}
 
 		{#if app.web_url}

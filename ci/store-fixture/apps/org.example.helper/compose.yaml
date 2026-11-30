@@ -1,0 +1,7 @@
+services:
+  helper:
+    image: hashicorp/http-echo:latest
+    command: ["-text=hi", "-listen=:5678"]
+    ports:
+      - "${HELPER_PORT}:5678"
+    restart: unless-stopped

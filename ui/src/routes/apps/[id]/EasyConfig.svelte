@@ -5,6 +5,7 @@
 	import type { JobRun } from '#lib/components/jobrun.svelte.ts';
 	import Modal from '#lib/components/Modal.svelte';
 	import Diff from '#lib/components/Diff.svelte';
+	import FolderPicker from '#lib/components/FolderPicker.svelte';
 
 	// One setting of the app's compose file (from hearth_store::easy::Field).
 	type Field = {
@@ -15,6 +16,7 @@
 		kind: 'text' | 'secret' | 'switch' | 'port' | 'time_zone' | 'user' | 'group' | 'folder' | 'language';
 		container?: number;
 		container_path?: string;
+		help?: string;
 	};
 
 	let {
@@ -189,6 +191,7 @@
 		{#each fields as f (key(f))}
 			<div class="field">
 				<label for={key(f)}>{f.label} <span class="muted small">{f.service}</span></label>
+				{#if f.help}<span class="muted small">{f.help}</span>{/if}
 				{#if f.kind === 'switch'}
 					<input
 						id={key(f)}
@@ -245,6 +248,9 @@
 					{/if}
 				{:else if f.kind === 'folder'}
 					<input id={key(f)} bind:value={values[key(f)]} disabled={!canChange} class="mono" />
+					{#if canChange}
+						<FolderPicker value={values[key(f)]} onpick={(p) => (values[key(f)] = p)} />
+					{/if}
 					{#if canChange && Object.keys(defaults.folders).length}
 						<select aria-label="Use a saved folder" onchange={(e) => (values[key(f)] = e.currentTarget.value)}>
 							<option value="">Use a saved folder…</option>

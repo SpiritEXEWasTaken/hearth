@@ -1,0 +1,14 @@
+id: org.example.helper
+name: Helper
+summary: A companion for the test app (store test entry)
+description: Offered as an add-on of Whoami.
+category: other
+upstream: {website: "https://example.org/helper", source: "https://example.org/helper/src"}
+license: MIT
+icon: icon.svg
+screenshots:
+  - {file: screenshots/1.png, caption: Nothing to see, source: own}
+app_name: helper
+requirements: {ram_mb: 16, data_mb: 1, architectures: [amd64, arm64]}
+ports:
+  - {env: HELPER_PORT, port: 18083, label: Helper port}

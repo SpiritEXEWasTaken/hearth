@@ -107,6 +107,14 @@ fn print_plan(plan: &Value) {
     if plan.get("https").and_then(Value::as_bool) == Some(true) {
         println!("HTTPS:      turned on after installing");
     }
+    for a in plan.get("addons").and_then(Value::as_array).into_iter().flatten() {
+        let how = match (a["selected"].as_bool(), a["existing"].as_str()) {
+            (Some(true), Some(n)) => format!("link the running '{n}'"),
+            (Some(true), None) => "install".to_string(),
+            _ => format!("not selected (--addon {})", s(a, "entry")),
+        };
+        println!("Add-on:     {}: {how} ({})", s(a, "name"), s(a, "reason"));
+    }
     println!("Checks:");
     print_checks(plan);
 }
@@ -257,6 +265,9 @@ pub async fn run(c: &Client, g: &GlobalArgs, cmd: &StoreCmd) -> Result<ExitCode,
             ports,
             https,
             no_https,
+            addons,
+            no_addons,
+            parent,
         } => {
             let id = resolve_id(c, app).await?;
             let port_map: Map<String, Value> = kv(ports, "--port")?
@@ -281,6 +292,18 @@ pub async fn run(c: &Client, g: &GlobalArgs, cmd: &StoreCmd) -> Result<ExitCode,
                 body["https"] = json!(true);
             } else if *no_https {
                 body["https"] = json!(false);
+            }
+            if *no_addons {
+                body["addons"] = json!([]);
+            } else if !addons.is_empty() {
+                let mut ids = Vec::new();
+                for a in addons {
+                    ids.push(resolve_id(c, a).await?);
+                }
+                body["addons"] = json!(ids);
+            }
+            if let Some(p) = parent {
+                body["parent"] = json!(p);
             }
             let path = format!("/v1/store/apps/{}/install", enc(&id));
             let mut dry = body.clone();
@@ -330,6 +353,44 @@ pub async fn run(c: &Client, g: &GlobalArgs, cmd: &StoreCmd) -> Result<ExitCode,
                 }
             }
             Ok(code)
+        }
+        StoreCmd::Addons { app } => {
+            let v: Value = c.get(&format!("/v1/apps/{}/addons", enc(app))).await?;
+            if g.json {
+                print_json(&v);
+                return Ok(ExitCode::Ok);
+            }
+            if let Some(p) = v.get("parent").and_then(Value::as_str) {
+                println!("{app} is an add-on of {p}.");
+            }
+            let list = v["addons"].as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                println!("The store offers no add-ons for {app}.");
+                return Ok(ExitCode::Ok);
+            }
+            for a in &list {
+                let state = match (a["app"].as_str(), a["existing"].as_str()) {
+                    (Some(n), _) => format!("installed as {n}"),
+                    (None, Some(n)) => format!("running as {n}; link: hearth store link-addon {app} {n}"),
+                    _ => format!("add: hearth store install {} --parent {app}", s(a, "entry")),
+                };
+                println!("{} ({}): {state}", s(a, "name"), s(a, "reason"));
+            }
+            Ok(ExitCode::Ok)
+        }
+        StoreCmd::LinkAddon { app, addon_app } => {
+            let v: Value = c
+                .post(
+                    &format!("/v1/apps/{}/addons", enc(app)),
+                    Some(json!({ "app": addon_app })),
+                )
+                .await?;
+            if g.json {
+                print_json(&v);
+            } else {
+                println!("{addon_app} is now an add-on of {app}.");
+            }
+            Ok(ExitCode::Ok)
         }
         StoreCmd::Link { app, entry } => {
             let id = resolve_id(c, entry).await?;

@@ -288,6 +288,7 @@ async fn handle(req: Request, cfg: &HelperConfig, out: &mut Out<'_>) -> Response
             gid,
         } => helper_apps::prepare_data(cfg, &app, &dirs, owner_uid, gid),
         Request::HostFacts { paths } => helper_apps::host_facts(cfg, &paths).await,
+        Request::ListFolders { path } => helper_apps::list_folders(&path),
         Request::CreateBackup { app, exclude_targets } => {
             helper_apps::create_backup(cfg, &app, &exclude_targets, out).await
         }

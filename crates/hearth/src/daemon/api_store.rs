@@ -44,6 +44,7 @@ pub fn routes() -> Router<State> {
         .route("/v1/store/files/{id}/{*path}", get(file))
         .route("/v1/apps/{id}/store", get(app_store).post(app_link))
         .route("/v1/apps/{id}/credentials", get(credentials))
+        .route("/v1/apps/{id}/addons", get(app_addons).post(link_addon))
 }
 
 #[derive(Serialize)]
@@ -391,6 +392,89 @@ async fn app_link(
         .map_err(|e| Error::Other(e.to_string()))?;
     tracing::info!(app = %id, entry = ?b.entry, by = %p.actor(), "store link changed");
     ok(json!({ "app": id, "entry": b.entry }))
+}
+
+/// Adds the store entry's plain-language labels to an app's Easy Config fields.
+pub async fn label_fields(st: &State, app: &str, fields: &mut Value) {
+    let (apps, _) = super::apps::list(st).await;
+    let Some(a) = apps.iter().find(|a| a.summary.id == app) else {
+        return;
+    };
+    let Some((_, bundle)) =
+        store::linked_entry(st, app, a.store_app_id.as_deref()).and_then(|e| st.store.bundle(&e))
+    else {
+        return;
+    };
+    for f in fields.as_array_mut().into_iter().flatten() {
+        let Some(spec) = f
+            .get("location")
+            .and_then(Value::as_str)
+            .and_then(|l| l.strip_prefix("env:"))
+            .and_then(|name| bundle.entry.fields.get(name))
+        else {
+            continue;
+        };
+        f["label"] = json!(spec.label);
+        if let Some(h) = &spec.help {
+            f["help"] = json!(h);
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct AppAddons {
+    /// The app this one is an add-on of.
+    parent: Option<String>,
+    /// Installed add-ons of this app.
+    installed: Vec<String>,
+    /// Everything this app's store entry offers.
+    addons: Vec<store::AddonView>,
+}
+
+async fn app_addons(
+    AxState(st): AxState<State>,
+    p: Principal,
+    Path(id): Path<String>,
+) -> ApiResult<AppAddons> {
+    p.require(scopes::READ)?;
+    let links = st
+        .with_db(|db| db.addons())
+        .map_err(|e| Error::Other(e.to_string()))?;
+    ok(AppAddons {
+        parent: links.iter().find(|(a, _)| a == &id).map(|(_, p)| p.clone()),
+        installed: links
+            .iter()
+            .filter(|(_, p)| p == &id)
+            .map(|(a, _)| a.clone())
+            .collect(),
+        addons: store::addons_of(&st, &id).await,
+    })
+}
+
+#[derive(Deserialize)]
+struct AddonLinkBody {
+    /// An already installed app that is one of this app's add-ons.
+    app: String,
+}
+
+/// Link an app that's already running as an add-on (instead of installing a second copy).
+async fn link_addon(
+    AxState(st): AxState<State>,
+    p: Principal,
+    Path(id): Path<String>,
+    Json(b): Json<AddonLinkBody>,
+) -> ApiResult<Value> {
+    can_write(&p)?;
+    let offered = store::addons_of(&st, &id).await;
+    let Some(addon) = offered
+        .iter()
+        .find(|a| a.existing.as_deref() == Some(b.app.as_str()))
+    else {
+        return Err(Error::Usage(format!("'{}' isn't an add-on {id} can use", b.app)).into());
+    };
+    store::link_as_addon(&st, &b.app, &addon.entry, &id).map_err(Error::Other)?;
+    tracing::info!(app = %b.app, parent = %id, by = %p.actor(), "add-on linked");
+    ok(json!({ "app": b.app, "parent": id }))
 }
 
 #[derive(Serialize)]

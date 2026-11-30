@@ -402,6 +402,28 @@ pub struct Answers {
     /// Turn on HTTPS for the app after installing (default: when the app needs it).
     #[serde(default)]
     pub https: Option<bool>,
+    /// Add-ons to set up with the app, by store id (default: the ones the entry ticks).
+    #[serde(default)]
+    pub addons: Option<Vec<String>>,
+    /// Install as an add-on of this installed app.
+    #[serde(default)]
+    pub parent: Option<String>,
+}
+
+/// One add-on as offered for an entry or an installed app.
+#[derive(Debug, Clone, Serialize)]
+pub struct AddonView {
+    pub entry: String,
+    pub name: String,
+    pub summary: String,
+    pub reason: String,
+    pub selected: bool,
+    /// An installed app that already is this add-on and isn't another app's: link it instead.
+    pub existing: Option<String>,
+    /// Installed as this app's add-on.
+    pub app: Option<String>,
+    /// Why it can't be installed here (host checks of a selected add-on).
+    pub problems: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -448,6 +470,7 @@ pub struct InstallPlan {
     pub data_dir: String,
     /// The compose file that will be written (secrets stay in `.env`).
     pub compose: String,
+    pub addons: Vec<AddonView>,
     #[serde(skip)]
     pub env: BTreeMap<String, String>,
     #[serde(skip)]
@@ -493,8 +516,165 @@ async fn port_owners(st: &State) -> HashMap<(String, u16), String> {
     owners
 }
 
-/// Plans an install: answers → options, variants, ports, checks, final compose.
+/// Plans an install, including the host checks of the chosen add-ons.
 pub async fn plan(st: &State, id: &str, a: &Answers) -> Result<InstallPlan, String> {
+    let mut p = plan_one(st, id, a).await?;
+    let (_, bundle) = st
+        .store
+        .bundle(id)
+        .ok_or_else(|| "the store entry vanished".to_string())?;
+    let specs = &bundle.entry.addons;
+    for bad in a.addons.iter().flatten() {
+        if !specs.iter().any(|s| &s.entry == bad) {
+            p.checks.push(check(
+                "error",
+                "addons",
+                format!("{} has no add-on '{bad}'", bundle.entry.name),
+            ));
+        }
+    }
+    if let Some(parent) = &a.parent
+        && !addons_of(st, parent).await.iter().any(|x| x.entry == id)
+    {
+        p.checks.push(check(
+            "error",
+            "addons",
+            format!("'{parent}' doesn't offer {} as an add-on", bundle.entry.name),
+        ));
+    }
+    let apps = installed_apps(st).await;
+    for s in specs {
+        let Some((_, b)) = st.store.bundle(&s.entry) else {
+            continue;
+        };
+        let selected = a.addons.as_ref().map_or(s.default, |l| l.contains(&s.entry));
+        let existing = find_existing(st, &apps, &b);
+        let mut problems = Vec::new();
+        if selected && existing.is_none() {
+            let sub = plan_one(st, &s.entry, &Answers::default()).await?;
+            problems = sub
+                .checks
+                .iter()
+                .filter(|c| c.level == "error")
+                .map(|c| c.message.clone())
+                .collect();
+            for m in &problems {
+                p.checks
+                    .push(check("error", "addons", format!("{}: {m}", b.entry.name)));
+            }
+            p.download_mb += sub.download_mb;
+        }
+        p.addons.push(AddonView {
+            entry: s.entry.clone(),
+            name: b.entry.name.clone(),
+            summary: b.entry.summary.clone(),
+            reason: s.reason.clone(),
+            selected,
+            existing,
+            app: None,
+            problems,
+        });
+    }
+    p.ok = p.checks.iter().all(|c| c.level != "error");
+    Ok(p)
+}
+
+async fn installed_apps(st: &State) -> Vec<hearth_core::model::AppDetail> {
+    super::apps::list(st).await.0
+}
+
+/// An installed app that already is this entry and isn't anyone's add-on yet: linked to the
+/// entry, or a single-container app running its main image (a broker bundled inside another
+/// app doesn't count).
+fn find_existing(st: &State, apps: &[hearth_core::model::AppDetail], b: &Bundle) -> Option<String> {
+    let taken: HashSet<String> = st
+        .with_db(|db| db.addons())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(a, _)| a)
+        .collect();
+    let main = hearth_store::lint::main_image(&source_of(b));
+    apps.iter()
+        .filter(|a| !taken.contains(&a.summary.id))
+        .find(
+            |a| match linked_entry(st, &a.summary.id, a.store_app_id.as_deref()) {
+                Some(e) => e == b.entry.id,
+                None => match a.summary.images.as_slice() {
+                    [one] => {
+                        main.as_deref() == Some(hearth_store::lint::parse_image(&one.reference).name.as_str())
+                    }
+                    _ => false,
+                },
+            },
+        )
+        .map(|a| a.summary.id.clone())
+}
+
+fn source_of(b: &Bundle) -> hearth_store::catalog::Source {
+    hearth_store::catalog::Source {
+        dir: PathBuf::new(),
+        entry: b.entry.clone(),
+        compose: b.compose.clone(),
+        variants: b.variants.clone(),
+    }
+}
+
+/// What an installed app's store entry offers, and what's already there.
+pub async fn addons_of(st: &State, parent: &str) -> Vec<AddonView> {
+    let apps = installed_apps(st).await;
+    let Some((_, bundle)) = apps
+        .iter()
+        .find(|a| a.summary.id == parent)
+        .and_then(|a| linked_entry(st, parent, a.store_app_id.as_deref()))
+        .and_then(|e| st.store.bundle(&e))
+    else {
+        return Vec::new();
+    };
+    let links = st.with_db(|db| db.addons()).unwrap_or_default();
+    let mut out = Vec::new();
+    for s in &bundle.entry.addons {
+        let Some((_, b)) = st.store.bundle(&s.entry) else {
+            continue;
+        };
+        let app = apps
+            .iter()
+            .filter(|a| links.iter().any(|(c, p)| p == parent && c == &a.summary.id))
+            .find(|a| {
+                linked_entry(st, &a.summary.id, a.store_app_id.as_deref()).as_deref()
+                    == Some(s.entry.as_str())
+            })
+            .map(|a| a.summary.id.clone());
+        let existing = if app.is_none() {
+            find_existing(st, &apps, &b).filter(|e| e != parent)
+        } else {
+            None
+        };
+        out.push(AddonView {
+            entry: s.entry.clone(),
+            name: b.entry.name.clone(),
+            summary: b.entry.summary.clone(),
+            reason: s.reason.clone(),
+            selected: false,
+            existing,
+            app,
+            problems: Vec::new(),
+        });
+    }
+    out
+}
+
+/// Records `app` as an add-on of `parent`. An app that wasn't installed from the store is also
+/// linked to the entry, so it shows its notes and is recognised as that add-on.
+pub fn link_as_addon(st: &State, app: &str, entry: &str, parent: &str) -> Result<(), String> {
+    st.with_db(|db| {
+        db.set_addon(app, parent)?;
+        db.set_store_link(app, Some(entry))
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// Plans one app: answers → options, variants, ports, checks, final compose.
+async fn plan_one(st: &State, id: &str, a: &Answers) -> Result<InstallPlan, String> {
     let (app, bundle) = st
         .store
         .bundle(id)
@@ -919,6 +1099,7 @@ pub async fn plan(st: &State, id: &str, a: &Answers) -> Result<InstallPlan, Stri
         https,
         data_dir,
         compose: final_compose,
+        addons: Vec::new(),
         env,
         generate,
     })
@@ -1001,7 +1182,8 @@ fn random_secret(kind: &str) -> Result<String, String> {
     })
 }
 
-/// Installs a store app (runs as a job).
+/// Installs a store app and its chosen add-ons (runs as a job). A failing add-on doesn't undo
+/// the app: it's reported, and can be added again from the app's page.
 pub async fn install(
     st: &State,
     job: &JobHandle,
@@ -1009,8 +1191,65 @@ pub async fn install(
     a: Answers,
     actor: &str,
 ) -> Result<Value, JobError> {
-    job.log(format!("planning the install of {id}"));
     let p = plan(st, id, &a).await.map_err(JobError::failed)?;
+    if !p.ok {
+        let errs: Vec<String> = p
+            .checks
+            .iter()
+            .filter(|c| c.level == "error")
+            .map(|c| c.message.clone())
+            .collect();
+        return Err(JobError::failed(errs.join("; ")));
+    }
+    let parent = a.parent.clone();
+    let mut out = install_one(st, job, id, a, actor).await?;
+    if let Some(parent) = parent {
+        st.with_db(|db| db.set_addon(&p.name, &parent))
+            .map_err(|e| JobError::failed(e.to_string()))?;
+    }
+    let mut added = Vec::new();
+    let mut failed = Vec::new();
+    for x in p.addons.iter().filter(|x| x.selected) {
+        if let Some(existing) = &x.existing {
+            job.log(format!(
+                "{} is already installed as '{existing}': linking it instead of adding a copy",
+                x.name
+            ));
+            match link_as_addon(st, existing, &x.entry, &p.name) {
+                Ok(()) => added.push(existing.clone()),
+                Err(e) => failed.push(format!("{}: {e}", x.name)),
+            }
+            continue;
+        }
+        job.log(format!("adding {}", x.name));
+        match install_one(st, job, &x.entry, Answers::default(), actor).await {
+            Ok(v) => {
+                let app = v["app"].as_str().unwrap_or_default().to_string();
+                if let Err(e) = st.with_db(|db| db.set_addon(&app, &p.name)) {
+                    failed.push(format!("{}: {e}", x.name));
+                }
+                added.push(app);
+            }
+            Err(_) => failed.push(format!("{}: the install failed (see above)", x.name)),
+        }
+    }
+    for f in &failed {
+        job.log(format!("warning: add-on {f}"));
+    }
+    out["addons"] = json!(added);
+    out["failed_addons"] = json!(failed);
+    Ok(out)
+}
+
+async fn install_one(
+    st: &State,
+    job: &JobHandle,
+    id: &str,
+    a: Answers,
+    actor: &str,
+) -> Result<Value, JobError> {
+    job.log(format!("planning the install of {id}"));
+    let p = plan_one(st, id, &a).await.map_err(JobError::failed)?;
     for c in &p.checks {
         if c.level != "ok" {
             job.log(format!("{}: {}", c.level, c.message));
@@ -1133,13 +1372,7 @@ pub fn suggest_entry(st: &State, images: &[String]) -> Option<String> {
         .collect();
     let mut found: Vec<(String, String)> = Vec::new();
     for b in st.store.bundles() {
-        let src = hearth_store::catalog::Source {
-            dir: PathBuf::new(),
-            entry: b.entry.clone(),
-            compose: b.compose.clone(),
-            variants: b.variants.clone(),
-        };
-        if let Some(main) = hearth_store::lint::main_image(&src)
+        if let Some(main) = hearth_store::lint::main_image(&source_of(&b))
             && names.contains(&main)
         {
             found.push((b.entry.name.clone(), b.entry.id.clone()));

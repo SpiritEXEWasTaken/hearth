@@ -132,6 +132,24 @@ pub fn lint(sources: &[Source]) -> Vec<(String, String)> {
         let mut p = |m: String| problems.push((s.entry.id.clone(), m));
         lint_one(s, &mut p);
     }
+    // Add-ons point at other entries in the store.
+    for s in sources {
+        let id = &s.entry.id;
+        let mut seen = std::collections::BTreeSet::new();
+        for a in &s.entry.addons {
+            if &a.entry == id {
+                problems.push((id.clone(), "an entry can't be its own add-on".into()));
+            } else if !sources.iter().any(|o| o.entry.id == a.entry) {
+                problems.push((id.clone(), format!("add-on '{}' is not in the store", a.entry)));
+            }
+            if !seen.insert(&a.entry) {
+                problems.push((id.clone(), format!("add-on '{}' is listed twice", a.entry)));
+            }
+            if a.reason.trim().is_empty() {
+                problems.push((id.clone(), format!("add-on '{}' needs a reason", a.entry)));
+            }
+        }
+    }
     // No duplicates: the same main image or the same upstream source is the same app.
     let mut seen_img: BTreeMap<String, String> = BTreeMap::new();
     let mut seen_src: BTreeMap<String, String> = BTreeMap::new();
