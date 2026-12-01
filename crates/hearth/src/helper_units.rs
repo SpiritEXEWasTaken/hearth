@@ -156,7 +156,8 @@ fn parse_units(out: &str) -> Vec<Value> {
             let (unit, load, active) = (f.next()?, f.next()?, f.next()?);
             f.next()?;
             let own = ["systemd-", "hearth", "user@", "user-runtime-dir@", "getty@"];
-            if load != "loaded" || own.iter().any(|p| unit.starts_with(p)) || !proto::is_valid_unit_name(unit) {
+            if load != "loaded" || own.iter().any(|p| unit.starts_with(p)) || !proto::is_valid_unit_name(unit)
+            {
                 return None;
             }
             Some(json!({

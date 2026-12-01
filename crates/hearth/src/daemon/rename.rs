@@ -3,10 +3,10 @@
 //! everything back.
 
 use super::State;
+use super::db::Desired;
 use super::engine::{self, read_files, write_files};
 use super::health;
 use super::jobs::{JobError, JobHandle};
-use super::db::Desired;
 use hearth_core::proto::{self, ComposeAction, Request};
 use serde::Serialize;
 use serde_yaml_ng::Value as Yaml;
@@ -36,8 +36,8 @@ fn rewrite(compose: &str, env: &str, from: &str, to: &str) -> Result<(String, St
         let mut rest = text;
         while let Some(i) = rest.find(&old_data) {
             let after = &rest[i + old_data.len()..];
-            let whole = !after
-                .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.');
+            let whole =
+                !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.');
             out.push_str(&rest[..i]);
             out.push_str(if whole { &new_data } else { &old_data });
             rest = after;
@@ -98,7 +98,9 @@ pub async fn plan(st: &State, from: &str, to: &str) -> Result<RenamePlan, String
         return Err(format!("an app named '{to}' already exists"));
     }
     if !hearth.iter().any(|a| a == from) || super::kinds::find(st, from).await.is_some() {
-        return Err(format!("only compose apps managed by Hearth can be renamed, and '{from}' isn't one"));
+        return Err(format!(
+            "only compose apps managed by Hearth can be renamed, and '{from}' isn't one"
+        ));
     }
     let (compose, env) = read_files(st, from).await?;
     let (new_compose, new_env, extra) = rewrite(&compose, &env, from, to)?;
@@ -240,7 +242,8 @@ mod tests {
     #[test]
     fn volumes_keep_their_names_and_data_paths_move() {
         let compose = "name: old\nservices:\n  a:\n    image: x\n    volumes:\n      - db:/db\n      - /var/lib/hearth/data/old/c:/c\n      - /var/lib/hearth/data/old-2:/d\nvolumes:\n  db:\n  other:\n    name: fixed\nnetworks:\n  default:\n    name: old_default\n";
-        let (new, env, steps) = rewrite(compose, "APP_DATA=/var/lib/hearth/data/old\n", "old", "new").unwrap();
+        let (new, env, steps) =
+            rewrite(compose, "APP_DATA=/var/lib/hearth/data/old\n", "old", "new").unwrap();
         let doc: Yaml = serde_yaml_ng::from_str(&new).unwrap();
         assert_eq!(doc["name"].as_str(), Some("new"));
         assert_eq!(doc["volumes"]["db"]["name"].as_str(), Some("old_db"));

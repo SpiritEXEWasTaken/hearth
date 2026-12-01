@@ -294,7 +294,9 @@ async fn rename_app(
     Json(b): Json<RenameBody>,
 ) -> ApiResult<Value> {
     p.require(scopes::READ)?;
-    let plan = super::rename::plan(&st, &app, &b.to).await.map_err(Error::Usage)?;
+    let plan = super::rename::plan(&st, &app, &b.to)
+        .await
+        .map_err(Error::Usage)?;
     if b.dry_run {
         return ok(json!(plan));
     }
