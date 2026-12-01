@@ -39,6 +39,35 @@
 	onMount(load);
 
 	const editable = $derived(managed && canChange);
+
+	let newId = $state('');
+	let renameSteps = $state<string[] | null>(null);
+	let renameError = $state('');
+
+	async function checkRename() {
+		try {
+			const p = await post<{ steps: string[] }>(`/v1/apps/${encodeURIComponent(app.id)}/rename`, {
+				to: newId,
+				dry_run: true
+			});
+			renameSteps = p.steps;
+			renameError = '';
+		} catch (e) {
+			renameError = errorText(e);
+		}
+	}
+
+	async function rename() {
+		const to = newId;
+		const done = await job.run(`Renaming ${app.title}`, () =>
+			post(`/v1/apps/${encodeURIComponent(app.id)}/rename`, { to })
+		);
+		if (done?.status === 'succeeded') {
+			job.open = false;
+			// A full load: the app page is keyed to the old ID.
+			location.assign(`/apps/${encodeURIComponent(to)}`);
+		}
+	}
 	const dirty = $derived(text !== original);
 	const hasHidden = $derived(text.includes('***'));
 
@@ -122,6 +151,29 @@
 		{/if}
 	{/if}
 </div>
+
+{#if editable}
+	<div class="card stack" data-testid="rename-card">
+		<h2>Rename</h2>
+		<p class="small muted">
+			The app's ID is <span class="mono">{app.id}</span>: it's used in commands and addresses. Changing it
+			restarts the app; its data stays.
+		</p>
+		<label>
+			New ID
+			<input class="mono" bind:value={newId} oninput={() => (renameSteps = null)} autocomplete="off" />
+		</label>
+		{#if renameError}<div class="notice bad">{renameError}</div>{/if}
+		{#if renameSteps}
+			<ul class="small">
+				{#each renameSteps as s, i (i)}<li>{s}</li>{/each}
+			</ul>
+			<button class="primary" onclick={rename} disabled={job.active}>Rename to {newId}</button>
+		{:else}
+			<button onclick={checkRename} disabled={!newId || newId === app.id || job.active}>Check</button>
+		{/if}
+	</div>
+{/if}
 
 <Modal title="Review changes" bind:open={reviewing} wide>
 	{#if plan}

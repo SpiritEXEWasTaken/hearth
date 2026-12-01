@@ -41,6 +41,8 @@ pub fn routes() -> Router<State> {
         .route("/v1/apps/{id}/uninstall", post(uninstall))
         .route("/v1/apps/add", post(add_app))
         .route("/v1/apps/{id}/set", post(set_app))
+        .route("/v1/apps/{id}/rename", post(rename_app))
+        .route("/v1/units", get(units))
         .route("/v1/apps/{id}/start", post(start))
         .route("/v1/apps/{id}/stop", post(stop))
         .route("/v1/apps/{id}/restart", post(restart))
@@ -276,6 +278,54 @@ async fn add_app(
             super::kinds::add(&st2, &job, &id2, &d, start, &who).await
         });
     ok(json!(JobRef { job }))
+}
+
+#[derive(Deserialize)]
+struct RenameBody {
+    to: String,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+async fn rename_app(
+    AxState(st): AxState<State>,
+    p: Principal,
+    Path(app): Path<String>,
+    Json(b): Json<RenameBody>,
+) -> ApiResult<Value> {
+    p.require(scopes::READ)?;
+    let plan = super::rename::plan(&st, &app, &b.to).await.map_err(Error::Usage)?;
+    if b.dry_run {
+        return ok(json!(plan));
+    }
+    can_write(&p)?;
+    let st2 = st.clone();
+    let from = app.clone();
+    let who = actor(&p);
+    let job = st
+        .jobs
+        .start(&st, "rename", &app, &who.clone(), move |job| async move {
+            super::rename::rename(&st2, &job, &from, &b.to, &who).await
+        });
+    ok(json!(JobRef { job }))
+}
+
+#[derive(Deserialize)]
+struct UnitsQuery {
+    #[serde(default)]
+    user: Option<String>,
+}
+
+/// Services that could be added as apps, and the people who could run one.
+async fn units(AxState(st): AxState<State>, p: Principal, Query(q): Query<UnitsQuery>) -> ApiResult<Value> {
+    can_write(&p)?;
+    let user = q.user.filter(|u| !u.is_empty());
+    let units = st
+        .helper
+        .call(&Request::ListUnits { user })
+        .await
+        .map_err(|e| Error::Usage(e.to_string()))?;
+    ok(json!({ "units": units, "users": crate::users::people() }))
 }
 
 async fn set_app(

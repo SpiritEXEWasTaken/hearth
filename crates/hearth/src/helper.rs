@@ -184,6 +184,7 @@ fn log_request(req: &Request, uid: u32) {
             tracing::info!(uid, app, ?action, ?services, "docker compose")
         }
         Request::RemoveAppDir { app } => tracing::info!(uid, app, "remove app folder"),
+        Request::RenameApp { from, to } => tracing::info!(uid, from, to, "rename app"),
         Request::HaTrustProxy { app, dry_run: false } => {
             tracing::info!(uid, app, "trust Hearth's proxy in HA")
         }
@@ -266,6 +267,8 @@ async fn handle(req: Request, cfg: &HelperConfig, out: &mut Out<'_>) -> Response
         Request::ListHistory { app } => helper_apps::list_history(cfg, &app),
         Request::ReadRevision { app, revision } => helper_apps::read_revision(cfg, &app, revision),
         Request::RemoveAppDir { app } => helper_apps::remove_app_dir(cfg, &app),
+        Request::RenameApp { from, to } => helper_apps::rename_app(cfg, &from, &to),
+        Request::ListUnits { user } => helper_units::list(user.as_deref()).await,
         Request::Compose {
             app,
             action,

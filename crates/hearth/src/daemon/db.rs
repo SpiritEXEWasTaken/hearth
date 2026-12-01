@@ -633,6 +633,31 @@ impl Db {
         Ok(())
     }
 
+    /// Moves everything Hearth remembers about an app to its new name. Job history keeps the old.
+    pub fn rename_app(&self, from: &str, to: &str) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for table in [
+            "app_state",
+            "app_https",
+            "store_links",
+            "app_addons",
+            "app_setup",
+            "migrations",
+        ] {
+            // Leftovers from an earlier app of that name.
+            tx.execute(&format!("DELETE FROM {table} WHERE app = ?1"), [to])?;
+            tx.execute(
+                &format!("UPDATE {table} SET app = ?2 WHERE app = ?1"),
+                params![from, to],
+            )?;
+        }
+        tx.execute(
+            "UPDATE app_addons SET parent = ?2 WHERE parent = ?1",
+            params![from, to],
+        )?;
+        tx.commit()
+    }
+
     // ----- guided setup -----
 
     pub fn setup_status(&self, app: &str) -> rusqlite::Result<Option<SetupStatus>> {

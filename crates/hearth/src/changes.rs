@@ -939,6 +939,26 @@ async fn app(c: &Client, g: &GlobalArgs, cmd: &AppCmd) -> Option<Result<ExitCode
             }
             .await
         }
+        AppCmd::Rename { app, to } => {
+            async {
+                let path = format!("/v1/apps/{}/rename", enc(app));
+                let plan: Value = c.post(&path, Some(json!({ "to": to, "dry_run": true }))).await?;
+                if !g.json {
+                    println!("Renaming {app} to {to} will:");
+                    for s in plan["steps"].as_array().into_iter().flatten() {
+                        println!("  - {}", s.as_str().unwrap_or_default());
+                    }
+                }
+                if g.dry_run {
+                    dry_out(g, &plan);
+                    return Ok(ExitCode::Ok);
+                }
+                confirm(g, &format!("Rename {app} to {to}"))?;
+                let r: JobRef = c.post(&path, Some(json!({ "to": to }))).await?;
+                follow(c, g, r).await
+            }
+            .await
+        }
         _ => return None,
     })
 }

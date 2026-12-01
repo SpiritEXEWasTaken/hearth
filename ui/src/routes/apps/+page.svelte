@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { get, post, errorText } from '#lib/api.ts';
 	import type { App } from '#lib/types.ts';
+	import { session } from '#lib/session.svelte.ts';
 	import { bytes, updateCount, stateLabel, kindLabel } from '#lib/format.ts';
 	import AppIcon from '#lib/components/AppIcon.svelte';
 	import Icon from '#lib/components/Icon.svelte';
@@ -63,6 +64,9 @@
 <div class="head">
 	<h1>Apps</h1>
 	<div class="spacer"></div>
+	{#if session.isAdmin}
+		<a class="small" href="/add" data-testid="add-web-app">Add a web app</a>
+	{/if}
 	<button onclick={checkNow} disabled={checking} title="Ask the registries for new versions now">
 		<Icon name="update" size={18} />
 		{checking ? 'Checking…' : 'Check for updates'}

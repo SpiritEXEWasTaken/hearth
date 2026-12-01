@@ -77,6 +77,16 @@ pub enum Request {
     RemoveAppDir {
         app: String,
     },
+    /// Moves a compose app's folder, backups and Hearth data folder to a new name. The app's
+    /// containers must be removed first. Nothing is moved unless every destination is free.
+    RenameApp {
+        from: String,
+        to: String,
+    },
+    /// Read-only: service units of the system, or of one user.
+    ListUnits {
+        user: Option<String>,
+    },
     /// Runs `docker compose` for a Hearth app. Streams progress lines.
     Compose {
         app: String,

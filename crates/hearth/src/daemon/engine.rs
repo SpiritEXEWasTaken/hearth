@@ -80,7 +80,7 @@ pub(super) async fn read_files(st: &State, app: &str) -> Result<(String, String)
     ))
 }
 
-async fn write_files(
+pub async fn write_files(
     st: &State,
     app: &str,
     compose: &str,
@@ -101,7 +101,7 @@ async fn write_files(
     Ok(v.get("revision").and_then(Value::as_u64).unwrap_or(0))
 }
 
-async fn compose(
+pub async fn compose(
     st: &State,
     job: &JobHandle,
     app: &str,
@@ -133,13 +133,13 @@ fn is_layer_noise(line: &str) -> bool {
     first.len() == 12 && first.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-async fn compose_config(st: &State, app: &str) -> Result<Value, String> {
+pub async fn compose_config(st: &State, app: &str) -> Result<Value, String> {
     st.helper
         .call(&Request::ComposeConfig { app: app.to_string() })
         .await
 }
 
-fn service_names(config: &Value) -> Vec<String> {
+pub fn service_names(config: &Value) -> Vec<String> {
     config
         .get("services")
         .and_then(Value::as_object)
@@ -208,7 +208,7 @@ fn backup_excludes(compose_text: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn gate_spec(st: &State, app: &str, services: Vec<String>, compose_text: &str) -> GateSpec {
+pub fn gate_spec(st: &State, app: &str, services: Vec<String>, compose_text: &str) -> GateSpec {
     GateSpec {
         app: app.to_string(),
         services,
@@ -218,7 +218,7 @@ fn gate_spec(st: &State, app: &str, services: Vec<String>, compose_text: &str) -
     }
 }
 
-fn desired(st: &State, app: &str) -> Desired {
+pub fn desired(st: &State, app: &str) -> Desired {
     st.with_db(|db| db.desired(app).ok().flatten())
         .unwrap_or(Desired::Running)
 }

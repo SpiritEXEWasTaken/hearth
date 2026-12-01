@@ -454,6 +454,8 @@ pub enum AppCmd {
     History { app: String },
     /// Go back to an earlier revision of the app's files.
     Revert { app: String, revision: u32 },
+    /// Give a compose app a new ID (its containers are recreated; data stays).
+    Rename { app: String, to: String },
 }
 
 #[derive(Debug, Subcommand)]

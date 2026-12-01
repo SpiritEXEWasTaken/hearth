@@ -50,3 +50,16 @@ The command line is passed literally (`%` and `$` aren't expanded by systemd).
 ## Permissions
 
 Reading needs `read`. Adding, changing, starting, stopping and removing need `apps:write`.
+
+## Adding from the web UI
+
+*Apps → Add a web app* (admins) adds a program for Hearth to run, a service that's already on the server
+(the system's or a person's), or a link. A program's service file is shown before anything is written.
+With a web page port the app gets a tile.
+
+## Renaming a compose app
+
+`hearth app rename <app> <new>` (`--dry-run` lists the steps), or the app's Settings tab. The containers are
+removed and recreated under the new ID. Named volumes keep their old names, a Hearth data folder moves with
+the app, and HTTPS, add-on links, history and backups carry over. If the app isn't healthy afterwards it's
+put back under the old ID. Job history and your own scripts still use the old ID.

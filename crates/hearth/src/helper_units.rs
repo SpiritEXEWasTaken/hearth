@@ -126,6 +126,48 @@ pub async fn action(unit: &str, user: Option<&str>, action: UnitAction) -> Resul
     status(unit, user).await
 }
 
+/// Service units that exist (loaded), without templates and systemd's own.
+pub async fn list(user: Option<&str>) -> Result<Value, String> {
+    if let Some(u) = user
+        && (!proto::is_valid_user_name(u) || users::uid_of(u).is_none())
+    {
+        return Err(format!("there's no user called '{u}'"));
+    }
+    let rest = [
+        "list-units",
+        "--type=service",
+        "--all",
+        "--no-legend",
+        "--plain",
+        "--full",
+    ];
+    let (code, out, err) = run("systemctl", &systemctl_args(user, &rest)).await?;
+    if code != 0 {
+        return Err(format!("systemctl list-units: {}", err.trim()));
+    }
+    Ok(json!(parse_units(&out)))
+}
+
+/// `UNIT LOAD ACTIVE SUB DESCRIPTION…` lines.
+fn parse_units(out: &str) -> Vec<Value> {
+    out.lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let (unit, load, active) = (f.next()?, f.next()?, f.next()?);
+            f.next()?;
+            let own = ["systemd-", "hearth", "user@", "user-runtime-dir@", "getty@"];
+            if load != "loaded" || own.iter().any(|p| unit.starts_with(p)) || !proto::is_valid_unit_name(unit) {
+                return None;
+            }
+            Some(json!({
+                "unit": unit,
+                "active": active == "active",
+                "description": f.collect::<Vec<_>>().join(" "),
+            }))
+        })
+        .collect()
+}
+
 pub async fn logs(unit: &str, user: Option<&str>, tail: u32, since: Option<i64>) -> Result<Value, String> {
     check(unit, user)?;
     let mut args: Vec<String> = vec![

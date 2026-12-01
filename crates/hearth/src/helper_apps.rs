@@ -279,6 +279,55 @@ pub fn remove_app_dir(cfg: &HelperConfig, app: &str) -> Result<Value, String> {
     Ok(json!({ "moved_to": dest.display().to_string() }))
 }
 
+/// Names an app had before, so backups made under them can still be restored.
+fn former_names(cfg: &HelperConfig, app: &str) -> Vec<String> {
+    fs::read_to_string(history_dir(cfg, app).join("former-names"))
+        .map(|t| t.lines().map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+pub fn rename_app(cfg: &HelperConfig, from: &str, to: &str) -> Result<Value, String> {
+    check_app(from)?;
+    check_app(to)?;
+    if !app_dir(cfg, from).join("compose.yaml").exists() {
+        return Err(format!("{from} isn't a compose app"));
+    }
+    let moves: Vec<(PathBuf, PathBuf)> = [&cfg.apps_dir, &cfg.backups_dir, &cfg.data_dir]
+        .iter()
+        .map(|root| (root.join(from), root.join(to)))
+        .collect();
+    // Check everything before moving anything. `symlink_metadata` also sees dangling links.
+    for (_, dest) in &moves {
+        if dest.symlink_metadata().is_ok() {
+            return Err(format!("{} already exists", dest.display()));
+        }
+    }
+    let mut done: Vec<&(PathBuf, PathBuf)> = Vec::new();
+    for m in &moves {
+        if m.0.symlink_metadata().is_err() {
+            continue;
+        }
+        if let Err(e) = fs::rename(&m.0, &m.1) {
+            for (src, dest) in done {
+                let _ = fs::rename(dest, src);
+            }
+            return Err(format!("can't move {}: {e}", m.0.display()));
+        }
+        done.push(m);
+    }
+    let mut former = former_names(cfg, to);
+    former.retain(|n| n != to && n != from);
+    former.push(from.to_string());
+    ensure_dir(&history_dir(cfg, to), 0o700, None)?;
+    write_atomic(
+        &history_dir(cfg, to).join("former-names"),
+        former.join("\n").as_bytes(),
+        0o600,
+        None,
+    )?;
+    Ok(json!({ "moved": done.len() }))
+}
+
 // ----- docker compose -----
 
 fn compose_base(cfg: &HelperConfig, dir: &Path, app: &str, compose_file: &Path) -> tokio::process::Command {
@@ -1011,7 +1060,7 @@ pub async fn restore_backup(
         }
         found.ok_or("backup has no manifest")?
     };
-    if manifest.app != app {
+    if manifest.app != app && !former_names(cfg, app).contains(&manifest.app) {
         return Err(format!("this backup belongs to '{}', not '{app}'", manifest.app));
     }
     // Every destination must be a real data path; never system paths.
@@ -1023,8 +1072,17 @@ pub async fn restore_backup(
     let stamp = now();
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut targets: Vec<(String, PathBuf, bool)> = Vec::new(); // (archive prefix, destination, is_dir)
+    let former = former_names(cfg, app);
     for b in &manifest.binds {
-        targets.push((format!("binds/{}", b.index), PathBuf::from(&b.source), b.is_dir));
+        // Data under the Hearth data root moved with a rename.
+        let mut dest = PathBuf::from(&b.source);
+        for old in &former {
+            if let Ok(rest) = dest.strip_prefix(cfg.data_dir.join(old)) {
+                dest = cfg.data_dir.join(app).join(rest);
+                break;
+            }
+        }
+        targets.push((format!("binds/{}", b.index), dest, b.is_dir));
     }
     for v in &manifest.volumes {
         let info = docker(cfg, http::Method::GET, &format!("/volumes/{}", v.name)).await;

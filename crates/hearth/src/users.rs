@@ -17,6 +17,20 @@ pub fn name_of(uid: u32) -> Option<String> {
     })
 }
 
+/// Accounts of people (uid 1000 and up, without `nobody`).
+pub fn people() -> Vec<String> {
+    fs::read_to_string("/etc/passwd")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split(':');
+            let name = f.next()?;
+            let uid: u32 = f.nth(1)?.parse().ok()?;
+            (1000..65534).contains(&uid).then(|| name.to_string())
+        })
+        .collect()
+}
+
 /// The user's primary group id.
 pub fn primary_gid_of(user: &str) -> Option<u32> {
     let text = fs::read_to_string("/etc/passwd").ok()?;
