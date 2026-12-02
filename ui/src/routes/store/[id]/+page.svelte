@@ -375,8 +375,9 @@
 				<fieldset data-testid="setup-models">
 					<legend>Models to download</legend>
 					<p class="hint">
-						Once Ollama starts, Hearth downloads the models you tick. Each one is an open AI model; "Tight" means it
-						runs but other apps may have to make room, and "Too big" models aren't offered for this server.
+						Pick at least one. Once Ollama starts, Hearth downloads the models you tick. Each one is an open AI
+						model; "Tight" means it runs but other apps may have to make room, and "Too big" models aren't offered
+						for this server.
 					</p>
 					{#each plan.setup.models as m (m.id)}
 						<label class="model" data-testid="model-{m.id}">

@@ -92,8 +92,13 @@ test('the model picker offers what fits, and downloads the ticked models', async
 	await expect(models).toContainText('Recommended');
 	await expect(models.getByTestId('model-gemma3:12b')).toContainText('Too big');
 	await expect(models.getByTestId('model-gemma3:12b').getByRole('checkbox')).toBeDisabled();
-	await expect(models.getByTestId('model-qwen3:4b').getByRole('checkbox')).toBeChecked();
+	// Nothing is ticked for you: the install waits for a choice.
+	await expect(models.getByTestId('model-qwen3:4b').getByRole('checkbox')).not.toBeChecked();
+	await expect(page.getByTestId('install-button')).toBeDisabled();
+	await expect(page.getByTestId('host-checks')).toContainText('Pick at least one model');
+	await models.getByTestId('model-qwen3:4b').getByRole('checkbox').check();
 	await models.getByTestId('model-llama3.2:3b').getByRole('checkbox').check();
+	await expect(page.getByTestId('install-button')).toBeEnabled();
 	await expect(page.getByTestId('setup-steps')).toContainText('downloading the models you picked');
 	await page.getByTestId('install-button').click();
 	await page.waitForURL(/\/apps\/models\?installed=1/, { timeout: 180_000 });

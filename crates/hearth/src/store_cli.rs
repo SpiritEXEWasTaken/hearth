@@ -120,7 +120,7 @@ fn print_setup(plan: &Value) {
         println!("Libraries:  {}", libs.join(", "));
     }
     if let Some(list) = setup["models"].as_array().filter(|l| !l.is_empty()) {
-        println!("Models (--answer models=ID,ID; models=none for none):");
+        println!("Models (pick at least one: --answer models=ID,ID):");
         for m in list {
             let mark = if m["selected"].as_bool() == Some(true) {
                 "[x]"

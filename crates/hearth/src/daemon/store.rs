@@ -425,7 +425,7 @@ pub struct SetupAnswers {
     /// Libraries to create (default: the recognised subfolders). Empty: none.
     #[serde(default)]
     pub libraries: Option<Vec<Library>>,
-    /// Models to download (default: the recommended ones that fit). Empty: none.
+    /// Models to download. Nothing is chosen for you: at least one is needed.
     #[serde(default)]
     pub models: Option<Vec<String>>,
 }
@@ -1306,27 +1306,22 @@ async fn plan_setup(
             None => libraries = hearth_store::setup::detect(spec, &folders),
         }
     }
-    // Models: the chosen ones, or the recommended ones that fit when nothing was chosen yet.
+    // Models: nothing is picked for you. The install waits until at least one is chosen.
     let mut models = Vec::new();
     let mut selected_models = Vec::new();
     let mut models_mb = 0;
     if let Some(spec) = &s.models {
-        let chosen: Vec<String> = match &a.models {
-            Some(list) => {
-                for problem in hearth_store::setup::check_models(spec, list) {
-                    checks.push(check("error", "setup", problem));
-                }
-                list.clone()
-            }
-            None => spec
-                .choices
-                .iter()
-                .filter(|c| {
-                    c.recommended && hearth_store::setup::fit_ram(c.ram_mb, facts.mem_total_mb) == "fits"
-                })
-                .map(|c| c.id.clone())
-                .collect(),
-        };
+        let chosen: Vec<String> = a.models.clone().unwrap_or_default();
+        for problem in hearth_store::setup::check_models(spec, &chosen) {
+            checks.push(check("error", "setup", problem));
+        }
+        if chosen.is_empty() {
+            checks.push(check(
+                "error",
+                "setup",
+                "Pick at least one model to download".to_string(),
+            ));
+        }
         for c in &spec.choices {
             let fit = hearth_store::setup::fit_ram(c.ram_mb, facts.mem_total_mb);
             let selected = chosen.contains(&c.id);

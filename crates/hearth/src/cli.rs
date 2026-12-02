@@ -193,7 +193,7 @@ pub enum StoreCmd {
         parent: Option<String>,
         /// A guided setup answer: username=NAME, password=SECRET (left out: one is made up),
         /// libraries=Movies:movies,Shows:tvshows (libraries=none for no libraries), or
-        /// models=qwen3:4b,gemma3:4b (models=none for none).
+        /// models=qwen3:4b,gemma3:4b (at least one model is needed for an app that offers them).
         #[arg(long = "answer", value_name = "KEY=VALUE")]
         answers: Vec<String>,
     },
