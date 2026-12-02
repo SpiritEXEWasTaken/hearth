@@ -85,6 +85,7 @@ test('remove the store app again', async ({ page }) => {
 });
 
 test('the model picker offers what fits, and downloads the ticked models', async ({ page }) => {
+	test.setTimeout(300_000); // the install pulls the test image, which can take a while
 	await login(page);
 	await page.goto('/store/org.example.models');
 	const models = page.getByTestId('setup-models');
