@@ -83,9 +83,16 @@ fn setup_answers(list: &[String]) -> Result<Value, Error> {
                 }
                 out.insert(k, json!(libs));
             }
+            "models" => {
+                let list: Vec<&str> = text
+                    .split(',')
+                    .filter(|i| !i.is_empty() && *i != "none")
+                    .collect();
+                out.insert(k, json!(list));
+            }
             other => {
                 return Err(Error::Usage(format!(
-                    "--answer '{other}': use username, password or libraries"
+                    "--answer '{other}': use username, password, libraries or models"
                 )));
             }
         }
@@ -111,6 +118,31 @@ fn print_setup(plan: &Value) {
         .collect();
     if !libs.is_empty() {
         println!("Libraries:  {}", libs.join(", "));
+    }
+    if let Some(list) = setup["models"].as_array().filter(|l| !l.is_empty()) {
+        println!("Models (--answer models=ID,ID; models=none for none):");
+        for m in list {
+            let mark = if m["selected"].as_bool() == Some(true) {
+                "[x]"
+            } else {
+                "[ ]"
+            };
+            let good: Vec<&str> = m["good_at"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            println!(
+                "  {mark} {:<18} {:<26} {:>9}  needs {:>9}  {}  {}",
+                s(m, "id"),
+                s(m, "title"),
+                mb(m["download_mb"].as_u64().unwrap_or(0)),
+                mb(m["ram_mb"].as_u64().unwrap_or(0)),
+                s(m, "fit"),
+                good.join(", ")
+            );
+        }
     }
     let steps: Vec<&str> = setup["steps"]
         .as_array()

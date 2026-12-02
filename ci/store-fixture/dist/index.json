@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "generated": 1796079563,
+  "generated": 1796212699,
   "source": "https://github.com/SpiritEXEWasTaken/hearth-store",
   "categories": [
     {
@@ -34,6 +34,30 @@
         "https": "no",
         "host_network": false,
         "notice": false,
+        "screenshots": 1
+      }
+    },
+    {
+      "id": "org.example.models",
+      "name": "Model Picker",
+      "summary": "A test app with a model picker (store test entry)",
+      "category": "other",
+      "app_name": "models",
+      "icon": "icons/org.example.models.svg",
+      "icon_sha256": "de05c5a415b6cb5148753c1261178fac376c5a25b2ed079874928e1831df5798",
+      "bundle": "apps/org.example.models.json",
+      "sha256": "d8922a2f10146788c257791dfdec9cb6d1331fa27ce31929463f7eb037f6391a",
+      "badges": {
+        "ram_mb": 16,
+        "data_mb": 1,
+        "architectures": [
+          "amd64",
+          "arm64"
+        ],
+        "gpu": "none",
+        "https": "no",
+        "host_network": false,
+        "notice": true,
         "screenshots": 1
       }
     },

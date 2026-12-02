@@ -373,11 +373,26 @@ export type InstallPlan = {
 
 export type Library = { folder: string; type: string };
 
+export type ModelView = {
+	id: string;
+	title: string;
+	good_at: string[];
+	download_mb: number;
+	ram_mb: number;
+	note: string | null;
+	recommended: boolean;
+	fit: 'fits' | 'tight' | 'too_big';
+	selected: boolean;
+};
+
 export type SetupView = {
 	account: { username: string; min_password: number } | null;
 	library_types: string[];
 	folders: string[];
 	libraries: Library[];
+	models: ModelView[];
+	selected_models: string[];
+	models_mb: number;
 	steps: string[];
 	checklist: string[];
 };

@@ -1,0 +1,32 @@
+id: org.example.models
+name: Model Picker
+summary: A test app with a model picker (store test entry)
+description: |
+  Pretends to download the models you pick, the way Ollama's guided setup does. Used by Hearth's tests.
+category: other
+upstream: {website: "https://github.com/Ealen/echo-server", source: "https://github.com/Ealen/echo-server"}
+license: MIT
+icon: icon.svg
+screenshots:
+  - {file: screenshots/1.png, caption: The test page, source: own}
+app_name: models
+web: {service: web, port_env: WEB_PORT}
+requirements: {ram_mb: 16, data_mb: 1, architectures: [amd64, arm64]}
+notice: No test data is included.
+ports:
+  - {env: WEB_PORT, port: 18084, label: Web page}
+data_dirs:
+  - {path: data}
+after_install:
+  - Open the page to see your request.
+setup:
+  models:
+    choices:
+      - {id: qwen3:4b, title: Small Test Model, good_at: [chat, coding], download_mb: 240, ram_mb: 340, recommended: true, note: Recommended here.}
+      - {id: llama3.2:3b, title: Other Test Model, good_at: [writing, small], download_mb: 200, ram_mb: 300}
+      - {id: gemma3:12b, title: Huge Test Model, good_at: [vision], download_mb: 800, ram_mb: 99999}
+  steps:
+    - name: Downloading the models you picked
+      each_model: true
+      path: /api/pull
+      body: {model: "${model}", stream: true}

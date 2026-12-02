@@ -124,6 +124,8 @@ const MIGRATIONS: &[&str] = &[
         message TEXT NOT NULL,
         libraries TEXT NOT NULL
      );",
+    // 9: the models chosen in the guided setup, for running the setup again
+    "ALTER TABLE app_setup ADD COLUMN models TEXT NOT NULL DEFAULT '[]';",
 ];
 
 /// How an app's guided setup went.
@@ -134,6 +136,8 @@ pub struct SetupStatus {
     pub message: String,
     /// The chosen libraries as JSON, for running the setup again.
     pub libraries: String,
+    /// The chosen models as JSON, for running the setup again.
+    pub models: String,
 }
 
 /// An app served over HTTPS by Hearth.
@@ -663,13 +667,14 @@ impl Db {
     pub fn setup_status(&self, app: &str) -> rusqlite::Result<Option<SetupStatus>> {
         self.conn
             .query_row(
-                "SELECT state, message, libraries FROM app_setup WHERE app = ?1",
+                "SELECT state, message, libraries, models FROM app_setup WHERE app = ?1",
                 [app],
                 |r| {
                     Ok(SetupStatus {
                         state: r.get(0)?,
                         message: r.get(1)?,
                         libraries: r.get(2)?,
+                        models: r.get(3)?,
                     })
                 },
             )
@@ -678,8 +683,8 @@ impl Db {
 
     pub fn set_setup_status(&self, app: &str, s: &SetupStatus) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO app_setup (app, state, message, libraries) VALUES (?1, ?2, ?3, ?4)",
-            params![app, s.state, s.message, s.libraries],
+            "INSERT OR REPLACE INTO app_setup (app, state, message, libraries, models) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![app, s.state, s.message, s.libraries, s.models],
         )?;
         Ok(())
     }

@@ -1,0 +1,8 @@
+services:
+  web:
+    image: ealen/echo-server:latest
+    volumes:
+      - ${APP_DATA}/data:/data
+    ports:
+      - "${WEB_PORT}:3000"
+    restart: unless-stopped

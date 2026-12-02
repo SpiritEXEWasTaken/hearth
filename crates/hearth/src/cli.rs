@@ -191,8 +191,9 @@ pub enum StoreCmd {
         /// Install as an add-on of this installed app.
         #[arg(long, value_name = "APP")]
         parent: Option<String>,
-        /// A guided setup answer: username=NAME, password=SECRET (left out: one is made up), or
-        /// libraries=Movies:movies,Shows:tvshows (libraries=none for no libraries).
+        /// A guided setup answer: username=NAME, password=SECRET (left out: one is made up),
+        /// libraries=Movies:movies,Shows:tvshows (libraries=none for no libraries), or
+        /// models=qwen3:4b,gemma3:4b (models=none for none).
         #[arg(long = "answer", value_name = "KEY=VALUE")]
         answers: Vec<String>,
     },

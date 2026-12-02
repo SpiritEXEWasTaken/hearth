@@ -74,6 +74,15 @@ impl JobHandle {
     }
 }
 
+#[cfg(test)]
+impl JobHandle {
+    /// A handle for tests, and the job behind it (to read what was logged).
+    pub fn for_test() -> (Self, Arc<Mutex<Job>>) {
+        let job = Arc::new(Mutex::new(new_job("test", "test", "test")));
+        (Self { job: job.clone() }, job)
+    }
+}
+
 fn new_job(id: &str, kind: &str, app: &str) -> Job {
     Job {
         id: id.to_string(),

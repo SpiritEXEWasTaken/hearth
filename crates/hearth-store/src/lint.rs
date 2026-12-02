@@ -574,7 +574,7 @@ fn lint_one(s: &Source, p: &mut dyn FnMut(String)) {
 }
 
 fn lint_setup(e: &Entry, p: &mut dyn FnMut(String)) {
-    use crate::setup::{CHECKLIST_VARS, LIBRARY_VARS, STEP_VARS, placeholders};
+    use crate::setup::{CHECKLIST_VARS, GOOD_AT, LIBRARY_VARS, MODEL_VARS, STEP_VARS, placeholders};
     let Some(s) = &e.setup else {
         return;
     };
@@ -591,6 +591,43 @@ fn lint_setup(e: &Entry, p: &mut dyn FnMut(String)) {
         }
         if l.types.values().flatten().any(|n| n != &n.to_lowercase()) {
             p("setup.libraries.types: folder names must be lowercase".into());
+        }
+    }
+    if let Some(m) = &s.models {
+        if m.choices.is_empty() {
+            p("setup.models: list at least one choice".into());
+        }
+        let mut seen = Vec::new();
+        for c in &m.choices {
+            let id_ok = !c.id.is_empty()
+                && c.id
+                    .chars()
+                    .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ":.-_/".contains(ch))
+                && c.id.chars().next().is_some_and(|ch| ch.is_ascii_alphanumeric());
+            if !id_ok {
+                p(format!(
+                    "setup.models: '{}' isn't a model name (like qwen3:4b)",
+                    c.id
+                ));
+            }
+            if seen.contains(&c.id) {
+                p(format!("setup.models: '{}' is listed twice", c.id));
+            }
+            seen.push(c.id.clone());
+            if c.title.trim().is_empty() {
+                p(format!("setup.models: '{}' needs a title", c.id));
+            }
+            if c.download_mb == 0 || c.ram_mb == 0 {
+                p(format!("setup.models: '{}' needs download_mb and ram_mb", c.id));
+            }
+            for g in &c.good_at {
+                if !GOOD_AT.contains(&g.as_str()) {
+                    p(format!("setup.models: '{}' has unknown good_at '{g}'", c.id));
+                }
+            }
+        }
+        if !s.steps.iter().any(|st| st.each_model) {
+            p("setup.models: no step downloads them (give a step each_model: true)".into());
         }
     }
     let local = |path: &str| path.starts_with('/') && !path.starts_with("//");
@@ -615,12 +652,22 @@ fn lint_setup(e: &Entry, p: &mut dyn FnMut(String)) {
         if step.each_library && s.libraries.is_none() {
             p(format!("setup step '{}': there's no setup.libraries", step.name));
         }
+        if step.each_model && s.models.is_none() {
+            p(format!("setup step '{}': there's no setup.models", step.name));
+        }
+        if step.each_library && step.each_model {
+            p(format!(
+                "setup step '{}': use each_library or each_model, not both",
+                step.name
+            ));
+        }
         let mut texts: Vec<String> = step.query.values().cloned().collect();
         texts.extend(step.body.iter().map(|b| b.to_string()));
         for var in texts.iter().flat_map(|t| placeholders(t)) {
             let account = STEP_VARS.contains(&var) && s.account.is_some();
             let library = LIBRARY_VARS.contains(&var) && step.each_library;
-            if !account && !library {
+            let model = MODEL_VARS.contains(&var) && step.each_model;
+            if !account && !library && !model {
                 p(format!("setup step '{}': ${{{var}}} isn't available", step.name));
             }
         }

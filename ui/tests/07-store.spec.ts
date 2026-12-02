@@ -8,7 +8,7 @@ test('store lists the catalog, searches and filters', async ({ page }) => {
 	await login(page);
 	await apiAs(page, 'POST', '/v1/store/refresh', {});
 	await page.goto('/store');
-	await expect(page.getByTestId('store-card')).toHaveCount(3);
+	await expect(page.getByTestId('store-card')).toHaveCount(4);
 	await expect(page.getByText('signed and checked by Hearth')).toBeVisible();
 	await page.getByLabel('Search the store').fill('request');
 	await expect(page.getByTestId('store-card')).toHaveCount(1);
@@ -82,4 +82,20 @@ test('remove the store app again', async ({ page }) => {
 	const r = await apiAs(page, 'POST', '/v1/apps/whoami-2/uninstall', { delete_data: true });
 	const job = await waitJob(page.request, r.data.job);
 	expect(job.status).toBe('succeeded');
+});
+
+test('the model picker offers what fits, and downloads the ticked models', async ({ page }) => {
+	await login(page);
+	await page.goto('/store/org.example.models');
+	const models = page.getByTestId('setup-models');
+	await expect(models).toContainText('Recommended');
+	await expect(models.getByTestId('model-gemma3:12b')).toContainText('Too big');
+	await expect(models.getByTestId('model-gemma3:12b').getByRole('checkbox')).toBeDisabled();
+	await expect(models.getByTestId('model-qwen3:4b').getByRole('checkbox')).toBeChecked();
+	await models.getByTestId('model-llama3.2:3b').getByRole('checkbox').check();
+	await expect(page.getByTestId('setup-steps')).toContainText('downloading the models you picked');
+	await page.getByTestId('install-button').click();
+	await page.waitForURL(/\/apps\/models\?installed=1/, { timeout: 180_000 });
+	const card = page.getByTestId('store-card');
+	await expect(card.getByTestId('setup-status')).toContainText('Hearth finished the first-run setup.');
 });

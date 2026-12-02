@@ -16,6 +16,9 @@ pub struct Setup {
     /// Make a library for each recognised subfolder of a folder option.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub libraries: Option<Libraries>,
+    /// Models the user picks to download (Ollama), with what each is good at and what it needs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Models>,
     /// Asked before the steps: they only run when the app still needs its first-run setup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needed: Option<Needed>,
@@ -70,6 +73,61 @@ pub struct Libraries {
     pub types: BTreeMap<String, Vec<String>>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Models {
+    pub choices: Vec<ModelChoice>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ModelChoice {
+    /// The name the app downloads it by (`qwen3:4b`).
+    pub id: String,
+    pub title: String,
+    /// What it's good at: see [`GOOD_AT`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub good_at: Vec<String>,
+    /// Size of the download.
+    pub download_mb: u64,
+    /// Memory it needs to run, about (weights plus room for a conversation).
+    pub ram_mb: u64,
+    /// Ticked when the install form opens, if it fits this server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recommended: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// The things a model can be good at, as the picker shows them.
+pub const GOOD_AT: &[&str] = &["chat", "writing", "reasoning", "coding", "vision", "small"];
+
+/// Memory kept free for the system and other apps when judging whether a model fits.
+pub const RESERVE_MB: u64 = 2048;
+
+/// Whether a model fits this server's memory: `fits`, `tight` (it runs, but other apps must make
+/// room) or `too_big` (it doesn't fit in the memory the server has at all).
+pub fn fit_ram(ram_mb: u64, total_mb: u64) -> &'static str {
+    if ram_mb > total_mb {
+        "too_big"
+    } else if ram_mb + RESERVE_MB > total_mb {
+        "tight"
+    } else {
+        "fits"
+    }
+}
+
+/// Problems with the chosen models: unknown names and duplicates.
+pub fn check_models(spec: &Models, chosen: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, id) in chosen.iter().enumerate() {
+        if !spec.choices.iter().any(|c| &c.id == id) {
+            out.push(format!("'{id}' isn't one of the models this app offers"));
+        } else if chosen[..i].contains(id) {
+            out.push(format!("'{id}' is chosen twice"));
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Library {
     /// Subfolder name, also the library's name.
@@ -106,6 +164,13 @@ pub struct Step {
     /// Run once for each library.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub each_library: bool,
+    /// Run once for each chosen model (`${model}`); a step with no model chosen is skipped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub each_model: bool,
+    /// The app streams progress (Ollama's pull): the response is read as lines of JSON, progress
+    /// is logged, and an `error` line fails the step.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub progress: bool,
 }
 
 fn post() -> String {
@@ -115,6 +180,7 @@ fn post() -> String {
 /// Placeholders usable in steps, and those only for `each_library` steps.
 pub const STEP_VARS: &[&str] = &["username", "password"];
 pub const LIBRARY_VARS: &[&str] = &["library.name", "library.type", "library.path"];
+pub const MODEL_VARS: &[&str] = &["model"];
 pub const CHECKLIST_VARS: &[&str] = &["server_ip", "web_port"];
 
 /// Replaces each `${name}` found in `vars`, in one pass (values are never expanded again).
@@ -261,6 +327,36 @@ mod tests {
             kind: "games".into(),
         };
         assert_eq!(check_libraries(&spec, &[bad]).len(), 2);
+    }
+
+    #[test]
+    fn models_fit_the_server_memory() {
+        // 8 GB server: 2 GB kept for the system and other apps.
+        assert_eq!(fit_ram(3400, 7812), "fits");
+        assert_eq!(fit_ram(6000, 7812), "tight");
+        assert_eq!(fit_ram(7812, 7812), "tight");
+        assert_eq!(fit_ram(8800, 7812), "too_big");
+    }
+
+    #[test]
+    fn chosen_models_must_be_offered_once() {
+        let spec = Models {
+            choices: vec![ModelChoice {
+                id: "qwen3:4b".into(),
+                title: "Qwen 3 4B".into(),
+                good_at: vec!["chat".into()],
+                download_mb: 2400,
+                ram_mb: 3400,
+                recommended: true,
+                note: None,
+            }],
+        };
+        assert!(check_models(&spec, &["qwen3:4b".into()]).is_empty());
+        assert_eq!(check_models(&spec, &["gemma3:4b".into()]).len(), 1);
+        assert_eq!(
+            check_models(&spec, &["qwen3:4b".into(), "qwen3:4b".into()]).len(),
+            1
+        );
     }
 
     #[test]

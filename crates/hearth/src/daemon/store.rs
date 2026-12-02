@@ -425,6 +425,9 @@ pub struct SetupAnswers {
     /// Libraries to create (default: the recognised subfolders). Empty: none.
     #[serde(default)]
     pub libraries: Option<Vec<Library>>,
+    /// Models to download (default: the recommended ones that fit). Empty: none.
+    #[serde(default)]
+    pub models: Option<Vec<String>>,
 }
 
 /// Keeps the password out of logs.
@@ -434,6 +437,7 @@ impl std::fmt::Debug for SetupAnswers {
             .field("username", &self.username)
             .field("password", &self.password.as_ref().map(|_| "…"))
             .field("libraries", &self.libraries)
+            .field("models", &self.models)
             .finish()
     }
 }
@@ -448,9 +452,28 @@ pub struct SetupView {
     pub folders: Vec<String>,
     /// The libraries that will be created.
     pub libraries: Vec<Library>,
+    /// Models to pick from, with what each is good at and whether it fits this server.
+    pub models: Vec<ModelView>,
+    /// The models that will be downloaded, and their total size.
+    pub selected_models: Vec<String>,
+    pub models_mb: u64,
     /// What Hearth will do after the app starts.
     pub steps: Vec<String>,
     pub checklist: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ModelView {
+    pub id: String,
+    pub title: String,
+    pub good_at: Vec<String>,
+    pub download_mb: u64,
+    pub ram_mb: u64,
+    pub note: Option<String>,
+    pub recommended: bool,
+    /// `fits`, `tight` or `too_big` (see `hearth_store::setup::fit_ram`).
+    pub fit: &'static str,
+    pub selected: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -920,6 +943,9 @@ async fn plan_one(st: &State, id: &str, a: &Answers) -> Result<InstallPlan, Stri
         checks.push(check("ok", "cpu", format!("Runs on this CPU ({arch})")));
     }
 
+    // Guided setup first: the chosen models count towards the disk check below.
+    let setup = plan_setup(st, e, &a.setup, &r.answers, &facts, &mut checks).await;
+
     // RAM.
     let need = e.requirements.ram_mb;
     if facts.mem_total_mb < need {
@@ -955,16 +981,22 @@ async fn plan_one(st: &State, id: &str, a: &Answers) -> Result<InstallPlan, Stri
     }
 
     // Disk.
-    let disk_needed = download_mb + e.requirements.data_mb;
+    let models_mb = setup.as_ref().map_or(0, |v| v.models_mb);
+    let disk_needed = download_mb + e.requirements.data_mb + models_mb;
     match facts.disk_free_mb {
         Some(free) if free < disk_needed + 512 => checks.push(check(
             "error",
             "disk",
             format!(
-                "Needs about {} of disk space ({} download + {} data); only {} is free",
+                "Needs about {} of disk space ({} download + {} data{}); only {} is free",
                 size_text(disk_needed),
                 size_text(download_mb),
                 size_text(e.requirements.data_mb),
+                if models_mb > 0 {
+                    format!(" + {} models", size_text(models_mb))
+                } else {
+                    String::new()
+                },
                 size_text(free)
             ),
         )),
@@ -1173,7 +1205,6 @@ async fn plan_one(st: &State, id: &str, a: &Answers) -> Result<InstallPlan, Stri
 
     // Guided setup: the account goes into .env (unused values are kept there), so it can be
     // shown later and the setup run again.
-    let setup = plan_setup(st, e, &a.setup, &r.answers, &mut checks).await;
     if let (Some(spec), Some(view)) = (
         e.setup.as_ref().and_then(|s| s.account.as_ref()),
         setup.as_ref().and_then(|s| s.account.as_ref()),
@@ -1234,6 +1265,7 @@ async fn plan_setup(
     e: &Entry,
     a: &SetupAnswers,
     options: &BTreeMap<String, String>,
+    facts: &HostFacts,
     checks: &mut Vec<Check>,
 ) -> Option<SetupView> {
     let s = e.setup.as_ref()?;
@@ -1274,12 +1306,84 @@ async fn plan_setup(
             None => libraries = hearth_store::setup::detect(spec, &folders),
         }
     }
+    // Models: the chosen ones, or the recommended ones that fit when nothing was chosen yet.
+    let mut models = Vec::new();
+    let mut selected_models = Vec::new();
+    let mut models_mb = 0;
+    if let Some(spec) = &s.models {
+        let chosen: Vec<String> = match &a.models {
+            Some(list) => {
+                for problem in hearth_store::setup::check_models(spec, list) {
+                    checks.push(check("error", "setup", problem));
+                }
+                list.clone()
+            }
+            None => spec
+                .choices
+                .iter()
+                .filter(|c| {
+                    c.recommended && hearth_store::setup::fit_ram(c.ram_mb, facts.mem_total_mb) == "fits"
+                })
+                .map(|c| c.id.clone())
+                .collect(),
+        };
+        for c in &spec.choices {
+            let fit = hearth_store::setup::fit_ram(c.ram_mb, facts.mem_total_mb);
+            let selected = chosen.contains(&c.id);
+            if selected {
+                selected_models.push(c.id.clone());
+                models_mb += c.download_mb;
+                match fit {
+                    "too_big" => checks.push(check(
+                        "error",
+                        "setup",
+                        format!(
+                            "{} needs about {} of memory; this server has {} in total. Pick a smaller model",
+                            c.title,
+                            size_text(c.ram_mb),
+                            size_text(facts.mem_total_mb)
+                        ),
+                    )),
+                    "tight" => checks.push(check(
+                        "warn",
+                        "setup",
+                        format!(
+                            "{} needs about {}: it runs, but other apps may have to make room",
+                            c.title,
+                            size_text(c.ram_mb)
+                        ),
+                    )),
+                    _ => {}
+                }
+            }
+            models.push(ModelView {
+                id: c.id.clone(),
+                title: c.title.clone(),
+                good_at: c.good_at.clone(),
+                download_mb: c.download_mb,
+                ram_mb: c.ram_mb,
+                note: c.note.clone(),
+                recommended: c.recommended,
+                fit,
+                selected,
+            });
+        }
+    }
+
     Some(SetupView {
         account,
         library_types,
         folders,
         libraries,
-        steps: s.steps.iter().map(|x| x.name.clone()).collect(),
+        models,
+        selected_models,
+        models_mb,
+        steps: s
+            .steps
+            .iter()
+            .filter(|x| !(x.each_model && models_mb == 0))
+            .map(|x| x.name.clone())
+            .collect(),
         checklist: super::setup::checklist(s, None),
     })
 }
@@ -1302,6 +1406,7 @@ fn record_setup(
     app: &str,
     result: &Result<super::setup::Outcome, String>,
     libraries: &[Library],
+    models: &[String],
 ) {
     let (state, message) = match result {
         Ok(super::setup::Outcome::Done) => ("done", "Hearth finished the first-run setup.".to_string()),
@@ -1336,6 +1441,7 @@ fn record_setup(
         state: state.to_string(),
         message,
         libraries: serde_json::to_string(libraries).unwrap_or_default(),
+        models: serde_json::to_string(models).unwrap_or_default(),
     };
     if let Err(e) = st.with_db(|db| db.set_setup_status(app, &status)) {
         job.log(format!("warning: couldn't save the setup result: {e}"));
@@ -1350,6 +1456,7 @@ async fn run_setup(
     spec: &Setup,
     port: u16,
     libraries: &[Library],
+    models: &[String],
 ) -> Result<(), String> {
     let (_, env_text) = engine::read_files(st, app).await?;
     let env = crate::compose_norm::parse_env(&env_text);
@@ -1362,9 +1469,9 @@ async fn run_setup(
     let result = if spec.account.is_some() && account.is_none() {
         Err("the account saved at install is missing from the app's .env".to_string())
     } else {
-        super::setup::run(job, spec, port, account, libraries).await
+        super::setup::run(job, spec, port, account, libraries, models).await
     };
-    record_setup(st, job, app, &result, libraries);
+    record_setup(st, job, app, &result, libraries, models);
     result.map(|_| ())
 }
 
@@ -1374,13 +1481,16 @@ pub async fn rerun_setup(st: &State, job: &JobHandle, app: &str) -> Result<Value
         .await
         .ok_or_else(|| JobError::failed("this app has no guided setup"))?;
     let port = port.ok_or_else(|| JobError::failed("the app has no web port"))?;
-    let libraries: Vec<Library> = st
-        .with_db(|db| db.setup_status(app))
-        .ok()
-        .flatten()
+    let status = st.with_db(|db| db.setup_status(app)).ok().flatten();
+    let libraries: Vec<Library> = status
+        .as_ref()
         .and_then(|s| serde_json::from_str(&s.libraries).ok())
         .unwrap_or_default();
-    run_setup(st, job, app, &spec, port, &libraries)
+    let models: Vec<String> = status
+        .as_ref()
+        .and_then(|s| serde_json::from_str(&s.models).ok())
+        .unwrap_or_default();
+    run_setup(st, job, app, &spec, port, &libraries, &models)
         .await
         .map_err(JobError::failed)?;
     Ok(json!({ "app": app }))
@@ -1642,9 +1752,17 @@ async fn install_one(
         && !spec.steps.is_empty()
     {
         let ok = match p.web_port {
-            Some(port) => run_setup(st, job, &p.name, spec, port, &view.libraries)
-                .await
-                .is_ok(),
+            Some(port) => run_setup(
+                st,
+                job,
+                &p.name,
+                spec,
+                port,
+                &view.libraries,
+                &view.selected_models,
+            )
+            .await
+            .is_ok(),
             None => false,
         };
         out["setup_ok"] = json!(ok);

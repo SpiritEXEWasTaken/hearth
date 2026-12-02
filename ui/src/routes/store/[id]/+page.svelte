@@ -29,14 +29,37 @@
 	let addons = $state<string[]>([]);
 	const parent = $derived(page.url.searchParams.get('parent') ?? undefined);
 	let showCompose = $state(false);
-	// Guided setup. `libraries` stays null (Hearth's suggestion) until one is changed.
+	// Guided setup. `libraries` and `models` stay null (Hearth's suggestion) until one is changed.
 	let username = $state('');
 	let password = $state('');
 	let libraries = $state<Library[] | null>(null);
+	let models = $state<string[] | null>(null);
 	const job = new JobRun();
 
 	function setupAnswers() {
-		return { username: username || undefined, password: password || undefined, libraries: libraries ?? undefined };
+		return {
+			username: username || undefined,
+			password: password || undefined,
+			libraries: libraries ?? undefined,
+			models: models ?? undefined
+		};
+	}
+
+	const goodAtNames: Record<string, string> = {
+		chat: 'Chat',
+		writing: 'Writing',
+		reasoning: 'Reasoning',
+		coding: 'Coding',
+		vision: 'Looking at images',
+		small: 'Small and fast'
+	};
+	const fitNames: Record<string, string> = { fits: 'Fits', tight: 'Tight', too_big: 'Too big' };
+	const fitTones: Record<string, string> = { fits: 'ok', tight: 'warn', too_big: 'bad' };
+
+	function toggleModel(id: string, on: boolean) {
+		const current = models ?? plan?.setup?.selected_models ?? [];
+		models = on ? [...current.filter((x) => x !== id), id] : current.filter((x) => x !== id);
+		replan();
 	}
 
 	const libraryNames: Record<string, string> = {
@@ -348,6 +371,36 @@
 				</div>
 			{/if}
 
+			{#if plan?.setup?.models.length}
+				<fieldset data-testid="setup-models">
+					<legend>Models to download</legend>
+					<p class="hint">
+						Once Ollama starts, Hearth downloads the models you tick. Each one is an open AI model; "Tight" means it
+						runs but other apps may have to make room, and "Too big" models aren't offered for this server.
+					</p>
+					{#each plan.setup.models as m (m.id)}
+						<label class="model" data-testid="model-{m.id}">
+							<span class="model-head">
+								<input
+									type="checkbox"
+									checked={m.selected}
+									disabled={!session.isAdmin || m.fit === 'too_big'}
+									onchange={(ev) => toggleModel(m.id, (ev.currentTarget as HTMLInputElement).checked)}
+								/>
+								<strong>{m.title}</strong>
+								<span class="muted small">{m.id}</span>
+								{#if m.recommended}<span class="badge accent">Recommended</span>{/if}
+								<span class="badge {fitTones[m.fit]}">{fitNames[m.fit]}</span>
+							</span>
+							<span class="hint">
+								{m.good_at.map((g) => goodAtNames[g] ?? g).join(', ')}. Download {sizeText(m.download_mb)}, needs
+								about {sizeText(m.ram_mb)} of memory.{#if m.note} {m.note}{/if}
+							</span>
+						</label>
+					{/each}
+				</fieldset>
+			{/if}
+
 			{#if plan && plan.ports.some((p) => p.env && p.movable)}
 				<fieldset>
 					<legend>Ports</legend>
@@ -622,5 +675,19 @@
 	.log {
 		max-height: 320px;
 		font-size: 0.78rem;
+	}
+	.model {
+		font-weight: 400;
+		padding: 0.4rem 0;
+		border-top: 1px solid var(--border, #0001);
+	}
+	.model-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.4rem;
+	}
+	.model-head input {
+		margin: 0;
 	}
 </style>
