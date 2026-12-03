@@ -35,7 +35,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      # Run directly rather than through cargo-deny-action: that action cannot
+      # read rust-toolchain.toml, which asks for the musl targets.
+      - run: cargo deny check
 
   ui:
     name: web UI (check + build)
