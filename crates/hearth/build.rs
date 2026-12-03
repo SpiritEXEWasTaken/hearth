@@ -45,12 +45,10 @@ fn main() {
         .iter()
         .filter_map(|dir| newest(&ui.join(dir)))
         .max();
-    if let Some(source) = source {
-        if source > built {
-            panic!(
-                "ui/build is older than ui/src, so the binary would ship an old web UI. \
-                 Run ci/build-release.sh (or `npm run build` in ui/) first."
-            );
-        }
+    if source.is_some_and(|source| source > built) {
+        panic!(
+            "ui/build is older than ui/src, so the binary would ship an old web UI. \
+             Run ci/build-release.sh (or `npm run build` in ui/) first."
+        );
     }
 }
