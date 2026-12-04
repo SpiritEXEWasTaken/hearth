@@ -5,11 +5,11 @@
 ![Rust](https://img.shields.io/badge/rust-1.90%2B-orange?logo=rust)
 ![Status](https://img.shields.io/badge/status-early_development-yellow)
 ![Last commit](https://img.shields.io/github/last-commit/SpiritEXEWasTaken/hearth)
-![Coded by Claude](https://img.shields.io/badge/coded_by-Claude-D97757?logo=claude&logoColor=white)
+![AI-assisted](https://img.shields.io/badge/AI--assisted-Claude-D97757?logo=claude&logoColor=white)
 
 > [!WARNING]
-> **This project was coded by Claude, Anthropic's AI model.** The owner decides what it should do; Claude
-> wrote the code, tests and docs. Don't assume a human has reviewed it line by line, and it has had no
+> **AI-assisted.** This project was written with an AI assistant, Claude, Anthropic's AI model. The owner decides what it should do; Claude
+> wrote most of the code, tests and docs. Don't assume a human has reviewed it line by line, and it has had no
 > security audit. Hearth includes a helper that runs as root and changes apps and system packages, so read
 > the code before you trust it with a server, and keep backups. It comes with no warranty.
 
