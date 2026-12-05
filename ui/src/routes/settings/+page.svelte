@@ -8,6 +8,7 @@
 	import Icon from '#lib/components/Icon.svelte';
 	import DomainCard from '#lib/components/DomainCard.svelte';
 	import NotificationsCard from '#lib/components/NotificationsCard.svelte';
+	import EventsCard from '#lib/components/EventsCard.svelte';
 	import DefaultsCard from './DefaultsCard.svelte';
 
 	// ----- my account -----
@@ -287,6 +288,8 @@
 		<section class="card stack" id="notifications">
 			<h2><Icon name="bell" size={18} /> Notifications</h2>
 			<NotificationsCard />
+			<hr />
+			<EventsCard />
 		</section>
 
 		<section class="card stack" id="tokens">

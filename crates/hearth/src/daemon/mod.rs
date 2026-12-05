@@ -15,6 +15,7 @@ mod jobs;
 mod kinds;
 mod migrate;
 mod notify;
+mod notify_events;
 mod proxy;
 mod rename;
 mod setup;
@@ -79,6 +80,7 @@ pub struct State {
     web: Arc<web_auth::WebAuth>,
     proxies: Arc<proxy::Proxies>,
     store: Arc<store::Store>,
+    notifier: Arc<notify_events::Notifier>,
     /// When the domain was last read, and its base name.
     domain_cache: Arc<Mutex<(Option<std::time::Instant>, Option<String>)>>,
     state_dir: PathBuf,
@@ -150,6 +152,7 @@ pub async fn run(cfg: DaemonConfig) -> Result<(), String> {
         web: Arc::new(web_auth::WebAuth::new(&cfg.state_dir)),
         proxies: Arc::new(proxy::Proxies::default()),
         store: Arc::new(store::Store::new(&cfg.state_dir)),
+        notifier: Arc::new(notify_events::Notifier::new(&cfg.state_dir)),
         domain_cache: Arc::new(Mutex::new((None, None))),
         state_dir: cfg.state_dir.clone(),
         hostname,
@@ -192,6 +195,8 @@ pub async fn run(cfg: DaemonConfig) -> Result<(), String> {
     ));
 
     tokio::spawn(system::scheduler(state.clone()));
+    tokio::spawn(notify_events::dispatcher(state.clone()));
+    tokio::spawn(notify_events::monitor(state.clone()));
     store::spawn_refresher(state.clone());
 
     if !cfg.web_listen.is_empty() {

@@ -33,7 +33,7 @@ export HEARTH_STORE_PUBKEY=RWQQK7PgQ9Jp/fMFkHovT+/O5InGXDZ7Msod1SH2y7kBjaiR+3FEH
 # A fake Telegram Bot API for the notification tests (never the real Telegram).
 python3 "$(dirname "$0")/fake-telegram.py" 18766 > "$T/telegram.log" 2>&1 &
 TP=$!
-export HEARTH_TELEGRAM_API=http://127.0.0.1:18766
+export HEARTH_TELEGRAM_API=http://127.0.0.1:18766 HEARTH_NOTIFY_FLUSH_SECS=2
 "$BIN" helper --helper-socket "$T/helper.sock" --daemon-user "$(id -un)" --lib-dir "$T/lib" --backups-dir "$T/backups" > "$T/helper.log" 2>&1 &
 HP=$!
 sleep 1
