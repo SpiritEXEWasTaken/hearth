@@ -5,6 +5,7 @@ mod cli;
 mod client;
 mod compose_norm;
 mod daemon;
+mod doctor_cli;
 mod fixes;
 mod helper;
 mod helper_apps;
@@ -149,6 +150,7 @@ async fn run(cli: &Cli) -> Result<ExitCode, Error> {
         }
         Command::Web(cmd) => return web_cli::run(cmd, g).await,
         Command::Notify(cmd) => return notify_cli::run(cmd, g).await,
+        Command::Doctor { cmd } => return doctor_cli::run(cmd.as_ref(), g).await,
         Command::Daemon(a) => {
             init_logging();
             let cfg = daemon::DaemonConfig {

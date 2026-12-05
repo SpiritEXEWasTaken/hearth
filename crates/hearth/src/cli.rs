@@ -141,12 +141,46 @@ pub enum Command {
     /// Notifications: the Telegram bot channel (status, test message, setup).
     #[command(subcommand)]
     Notify(NotifyCmd),
+    /// The Doctor: checks (disk, reboot, failures, clock) and a safe Docker cleanup.
+    Doctor {
+        #[command(subcommand)]
+        cmd: Option<DoctorCmd>,
+    },
     /// Run the Hearth daemon (used by the systemd unit).
     #[command(hide = true)]
     Daemon(DaemonArgs),
     /// Run the privileged helper (used by the systemd unit).
     #[command(hide = true)]
     Helper(HelperArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DoctorCmd {
+    /// Remove old rollback images and unused images (shows what goes first; --dry-run only shows).
+    Cleanup {
+        /// Also remove tagged images that no app uses.
+        #[arg(long)]
+        unused: bool,
+    },
+    /// Show or change the weekly cleanup (off by default).
+    Schedule {
+        #[arg(long, conflicts_with = "off")]
+        on: bool,
+        #[arg(long)]
+        off: bool,
+        /// Day: mon … sun.
+        #[arg(long)]
+        day: Option<String>,
+        /// Time, HH:MM (server time).
+        #[arg(long)]
+        time: Option<String>,
+        /// Also remove tagged images that no app uses.
+        #[arg(long, conflicts_with = "keep_unused")]
+        unused: bool,
+        /// Keep tagged unused images (the default).
+        #[arg(long)]
+        keep_unused: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

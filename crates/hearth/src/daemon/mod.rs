@@ -7,6 +7,7 @@ mod app_https;
 pub mod apps;
 mod auth;
 pub mod db;
+mod doctor;
 mod domain;
 mod engine;
 mod health;
@@ -198,6 +199,7 @@ pub async fn run(cfg: DaemonConfig) -> Result<(), String> {
     tokio::spawn(system::scheduler(state.clone()));
     tokio::spawn(notify_events::dispatcher(state.clone()));
     tokio::spawn(notify_events::monitor(state.clone()));
+    tokio::spawn(doctor::scheduler(state.clone()));
     store::spawn_refresher(state.clone());
 
     if !cfg.web_listen.is_empty() {

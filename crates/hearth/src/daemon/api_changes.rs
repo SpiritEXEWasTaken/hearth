@@ -774,7 +774,7 @@ async fn restore(
 
 // ----- images -----
 
-async fn image_entries(st: &State) -> Result<Vec<ImageEntry>, Error> {
+pub(super) async fn image_entries(st: &State) -> Result<Vec<ImageEntry>, Error> {
     let images = st.helper.call(&Request::ListImages).await.map_err(Error::Other)?;
     let containers = st
         .helper
@@ -835,7 +835,7 @@ struct PruneBody {
 
 /// What a prune removes: extra rollback images, dangling images, and (with `unused`) tagged
 /// images no container uses. Images used by any container are never removed.
-fn prune_targets(entries: &[ImageEntry], keep: usize, unused: bool) -> Vec<(String, String)> {
+pub(super) fn prune_targets(entries: &[ImageEntry], keep: usize, unused: bool) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut by_repo: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for e in entries {

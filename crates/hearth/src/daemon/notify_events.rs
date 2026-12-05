@@ -86,6 +86,18 @@ pub const EVENTS: &[EventDef] = &[
         default_on: true,
     },
     EventDef {
+        id: "clock_unsynced",
+        label: "The clock isn't kept right",
+        description: "Network time has been off or unsynchronised for 5 minutes; a wrong clock breaks HTTPS and backups.",
+        default_on: true,
+    },
+    EventDef {
+        id: "cleanup_done",
+        label: "A Docker cleanup freed space",
+        description: "After a (scheduled or manual) cleanup that removed old images.",
+        default_on: true,
+    },
+    EventDef {
         id: "cert_expiring",
         label: "An HTTPS certificate is about to expire",
         description: "Less than 14 days left, which means automatic renewal isn't working.",
@@ -725,6 +737,8 @@ struct Fake {
     update_apps: Vec<String>,
     /// How many system packages have an update.
     update_system: usize,
+    /// The clock isn't synchronised.
+    clock_unsynced: bool,
 }
 
 fn fake_data() -> Option<Fake> {
@@ -758,6 +772,7 @@ pub async fn monitor(state: State) {
             check_reboot(&state, fake.as_ref());
             check_certs(&state, fake.as_ref());
             check_updates(&state, fake.as_ref()).await;
+            check_clock(&state, &mut watch, fake.as_ref()).await;
         }
         tokio::time::sleep(Duration::from_secs(every.unwrap_or(60))).await;
     }
@@ -767,6 +782,8 @@ pub async fn monitor(state: State) {
 struct AppWatch {
     bad_polls: HashMap<String, u32>,
     restarts: HashMap<String, u64>,
+    /// Rounds in a row the clock was off.
+    clock_bad: u32,
 }
 
 /// Why this app needs attention, if it does.
@@ -979,6 +996,52 @@ fn check_certs(state: &State, fake: Option<&Fake>) {
     }
 }
 
+/// Rounds in a row the clock must be off before it is announced (it needs a few minutes after boot).
+const CLOCK_BAD_ROUNDS: u32 = 5;
+
+async fn check_clock(state: &State, watch: &mut AppWatch, fake: Option<&Fake>) {
+    let clock = match fake {
+        Some(f) => Some(super::doctor::ClockState {
+            synced: !f.clock_unsynced,
+            ntp_on: true,
+        }),
+        None => super::doctor::clock_state().await,
+    };
+    // Unknown (the clock service didn't answer) says nothing either way.
+    let Some(c) = clock else { return };
+    if c.synced {
+        watch.clock_bad = 0;
+        let m = msg(
+            Level::Ok,
+            "The clock is right again",
+            vec![],
+            link(state, "/system?tab=doctor"),
+        );
+        state
+            .notifier
+            .resolve("clock_unsynced", "clock", "The clock", Some(m));
+        return;
+    }
+    watch.clock_bad += 1;
+    if watch.clock_bad >= CLOCK_BAD_ROUNDS {
+        let why = if c.ntp_on {
+            "Network time is on but the clock isn't synchronised."
+        } else {
+            "Network time is switched off, so the clock can drift."
+        };
+        let m = msg(
+            Level::Warn,
+            "The clock isn't kept right",
+            vec![
+                why.into(),
+                "A wrong clock breaks HTTPS certificates and backup dates.".into(),
+            ],
+            link(state, "/system?tab=doctor"),
+        );
+        state.notifier.raise("clock_unsynced", "clock", "", 0, m);
+    }
+}
+
 /// Titles of apps with an update waiting, and the ids and number of security fixes of system updates.
 async fn waiting_updates(state: &State) -> (Vec<String>, Vec<String>, usize) {
     let (apps, _) = super::apps::list(state).await;
@@ -1163,6 +1226,16 @@ fn sample_message(id: &str, host: &str) -> Message {
             "Sample: A reboot is needed",
             "A new kernel is installed.",
         ),
+        "clock_unsynced" => (
+            Level::Warn,
+            "Sample: The clock isn't kept right",
+            "Network time is switched off.",
+        ),
+        "cleanup_done" => (
+            Level::Ok,
+            "Sample: Cleanup freed about 7.4 GB",
+            "Removed 5 old Docker image(s).",
+        ),
         _ => (
             Level::Warn,
             "Sample: Certificate expires in 5 days",
@@ -1184,7 +1257,7 @@ async fn sample(AxState(st): AxState<State>, p: Principal, Json(b): Json<SampleB
         return Err(Error::Usage("set up the Telegram channel first".into()).into());
     }
     if b.ids.is_empty() || b.ids.len() > EVENTS.len() {
-        return Err(Error::Usage("give 1 to 8 event ids".into()).into());
+        return Err(Error::Usage(format!("give 1 to {} event ids", EVENTS.len())).into());
     }
     if let Some(bad) = b.ids.iter().find(|i| def(i).is_none()) {
         return Err(Error::Usage(format!("unknown event '{bad}'")).into());
