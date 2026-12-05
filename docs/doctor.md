@@ -11,6 +11,10 @@
 | Recent failures | An update, backup or other job failed or was rolled back in the last 7 days **and has not been fixed since**: a later successful job of the same app counts as the fix (a backup only heals by a later backup, so a good update never hides a failed backup). The weekly digest uses the same rule. A failed backup, or a rollback that failed too, is a problem; the rest is "worth a look". |
 | Clock | Network time (NTP) is switched off (problem) or on but not synchronised (worth a look), read from `org.freedesktop.timedate1`. A wrong clock breaks HTTPS certificates and backup dates. "Unknown" when the clock service doesn't answer. |
 
+Fixed a failure another way (by hand, say)? **Mark as fixed** next to it (or `hearth doctor fixed ID…` / `--all`) hides it,
+here and in the weekly digest. It is remembered per failed job (`<state dir>/doctor/fixed.json`), so a new failure
+shows up again. `POST /v1/doctor/fixed` with `{"ids": […]}` or `{"all": true}` (admin).
+
 `GET /v1/doctor` returns the same (read scope). The Telegram event `clock_unsynced` tells you once when the clock has
 been off for 5 minutes in a row, and once when it is right again.
 

@@ -321,7 +321,7 @@ pub async fn build_digest(state: &State) -> Message {
         "Reboot: not needed".into()
     });
     let facts: Vec<super::doctor::JobFact> = rows.iter().map(super::doctor::JobFact::from_row).collect();
-    let failed = super::doctor::unresolved_failures(&facts, week_ago);
+    let failed = super::doctor::unresolved_failures(&facts, week_ago, &super::doctor::dismissed(state));
     if failed.is_empty() {
         lines.push("Failures this week: none".into());
     } else {

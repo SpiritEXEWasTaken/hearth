@@ -48,6 +48,15 @@ pub struct Check {
     pub summary: String,
     /// What to do about it, in a sentence.
     pub hint: Option<String>,
+    /// Things inside the check that can be dealt with one by one (the failed jobs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<CheckItem>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CheckItem {
+    pub id: String,
+    pub text: String,
 }
 
 fn check(id: &str, title: &str, status: Status, summary: impl Into<String>, hint: Option<&str>) -> Check {
@@ -57,6 +66,7 @@ fn check(id: &str, title: &str, status: Status, summary: impl Into<String>, hint
         status,
         summary: summary.into(),
         hint: hint.map(str::to_string),
+        items: Vec::new(),
     }
 }
 
@@ -119,6 +129,7 @@ pub fn reboot_check(needed: bool, reason: Option<&str>) -> Check {
 
 /// What the Doctor needs from a finished job.
 pub struct JobFact {
+    pub id: String,
     pub kind: String,
     pub app: String,
     pub status: String,
@@ -128,6 +139,7 @@ pub struct JobFact {
 impl JobFact {
     pub fn from_row(r: &super::db::JobRow) -> JobFact {
         JobFact {
+            id: r.id.clone(),
             kind: r.kind.clone(),
             app: r.app.clone(),
             status: r.status.clone(),
@@ -142,9 +154,15 @@ fn kind_class(kind: &str) -> &str {
     if kind == "backup" { "backup" } else { "change" }
 }
 
-/// Failed jobs since `since` that nothing has fixed: no later successful job of the same app and kind class.
-pub fn unresolved_failures(jobs: &[JobFact], since: i64) -> Vec<&JobFact> {
+/// Failed jobs since `since` that nothing has fixed: no later successful job of the same app and kind
+/// class, and not marked as fixed by hand (`dismissed` holds job ids).
+pub fn unresolved_failures<'a>(
+    jobs: &'a [JobFact],
+    since: i64,
+    dismissed: &HashSet<String>,
+) -> Vec<&'a JobFact> {
     jobs.iter()
+        .filter(|j| !dismissed.contains(&j.id))
         .filter(|j| {
             j.started_at >= since && matches!(j.status.as_str(), "failed" | "rolled_back" | "rollback_failed")
         })
@@ -160,8 +178,8 @@ pub fn unresolved_failures(jobs: &[JobFact], since: i64) -> Vec<&JobFact> {
 }
 
 /// Failed updates, backups and the like in the last 7 days.
-pub fn failure_check(jobs: &[JobFact], now: i64) -> Check {
-    let bad = unresolved_failures(jobs, now - 7 * 86_400);
+pub fn failure_check(jobs: &[JobFact], now: i64, dismissed: &HashSet<String>) -> Check {
+    let bad = unresolved_failures(jobs, now - 7 * 86_400, dismissed);
     if bad.is_empty() {
         return check(
             "failures",
@@ -174,20 +192,17 @@ pub fn failure_check(jobs: &[JobFact], now: i64) -> Check {
     let worst = bad
         .iter()
         .any(|j| j.status == "rollback_failed" || j.kind == "backup");
-    let list: Vec<String> = bad
+    let list: Vec<String> = bad.iter().take(4).map(|j| failure_text(j)).collect();
+    let more = bad.len().saturating_sub(4);
+    let items: Vec<CheckItem> = bad
         .iter()
-        .take(4)
-        .map(|j| {
-            let what = match j.status.as_str() {
-                "rolled_back" => "rolled back",
-                "rollback_failed" => "failed, and so did the rollback",
-                _ => "failed",
-            };
-            format!("{} of {} {what}", j.kind, j.app)
+        .take(10)
+        .map(|j| CheckItem {
+            id: j.id.clone(),
+            text: failure_text(j),
         })
         .collect();
-    let more = bad.len().saturating_sub(4);
-    check(
+    let mut c = check(
         "failures",
         "Recent failures",
         if worst { Status::Problem } else { Status::Warn },
@@ -201,8 +216,19 @@ pub fn failure_check(jobs: &[JobFact], now: i64) -> Check {
                 String::new()
             }
         ),
-        Some("Open the app and look at its log, then try again."),
-    )
+        Some("Open the app and look at its log, then try again. Fixed it another way? Mark it as fixed."),
+    );
+    c.items = items;
+    c
+}
+
+fn failure_text(j: &JobFact) -> String {
+    let what = match j.status.as_str() {
+        "rolled_back" => "rolled back",
+        "rollback_failed" => "failed, and so did the rollback",
+        _ => "failed",
+    };
+    format!("{} of {} {what}", j.kind, j.app)
 }
 
 /// What the clock service says.
@@ -301,6 +327,38 @@ pub fn reclaim_plan(entries: &[ImageEntry], keep: usize, unused: bool) -> Vec<Re
 
 pub fn reclaim_total(plan: &[Reclaim]) -> u64 {
     plan.iter().map(|r| r.bytes).sum()
+}
+
+// ----- failures marked as fixed -----
+
+/// Most job ids remembered as "fixed by hand".
+const DISMISSED_MAX: usize = 500;
+
+pub fn load_dismissed(dir: &Path) -> HashSet<String> {
+    std::fs::read_to_string(dir.join("fixed.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
+fn save_dismissed(dir: &Path, ids: &HashSet<String>) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut list: Vec<&String> = ids.iter().collect();
+    list.sort();
+    let skip = list.len().saturating_sub(DISMISSED_MAX);
+    let list: Vec<&String> = list.into_iter().skip(skip).collect();
+    let path = dir.join("fixed.json");
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_string(&list).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The failed jobs marked as fixed by hand.
+pub fn dismissed(st: &State) -> HashSet<String> {
+    load_dismissed(&dir(st))
 }
 
 // ----- the schedule -----
@@ -497,6 +555,7 @@ pub fn routes() -> Router<State> {
     Router::new()
         .route("/v1/doctor", get(report))
         .route("/v1/doctor/cleanup", post(cleanup))
+        .route("/v1/doctor/fixed", post(mark_fixed))
         .route("/v1/doctor/schedule", get(schedule_show).put(schedule_set))
 }
 
@@ -570,7 +629,7 @@ async fn report(AxState(st): AxState<State>, p: Principal) -> ApiResult<Report> 
         .iter()
         .map(JobFact::from_row)
         .collect();
-    checks.push(failure_check(&facts, now));
+    checks.push(failure_check(&facts, now, &dismissed(&st)));
     checks.push(clock_check(clock_state().await));
     ok(Report {
         checks,
@@ -613,6 +672,46 @@ async fn cleanup(AxState(st): AxState<State>, p: Principal, Json(b): Json<Cleanu
     }
     let id = start_cleanup(&st, b.unused, &p.actor());
     ok(json!(JobRef { job: id }))
+}
+
+#[derive(Deserialize, Default)]
+struct FixedBody {
+    /// Job ids from the check's items.
+    #[serde(default)]
+    ids: Vec<String>,
+    /// Every failure that is showing now.
+    #[serde(default)]
+    all: bool,
+}
+
+/// "I fixed that another way": the failures stop showing (and stop counting in the weekly digest).
+async fn mark_fixed(AxState(st): AxState<State>, p: Principal, Json(b): Json<FixedBody>) -> ApiResult<Value> {
+    p.require(scopes::ADMIN)?;
+    let facts: Vec<JobFact> = st
+        .with_db(|db| db.job_rows())
+        .unwrap_or_default()
+        .iter()
+        .map(JobFact::from_row)
+        .collect();
+    let mut done = dismissed(&st);
+    let showing: Vec<String> = unresolved_failures(&facts, super::db::now() - 7 * 86_400, &done)
+        .iter()
+        .map(|j| j.id.clone())
+        .collect();
+    let wanted: Vec<String> = if b.all {
+        showing
+    } else {
+        // Only failures that are showing can be marked; anything else is ignored.
+        b.ids.into_iter().filter(|i| showing.contains(i)).collect()
+    };
+    if wanted.is_empty() && !b.all {
+        return Err(Error::Usage("no such failure is showing (it may already be fixed)".into()).into());
+    }
+    let marked = wanted.len();
+    done.extend(wanted);
+    save_dismissed(&dir(&st), &done).map_err(Error::Other)?;
+    tracing::info!(marked, by = %p.actor(), "failed jobs marked as fixed");
+    ok(json!({ "marked": marked }))
 }
 
 async fn schedule_show(AxState(st): AxState<State>, p: Principal) -> ApiResult<ScheduleView> {
@@ -716,8 +815,13 @@ mod tests {
         assert!(c.summary.contains("kernel"));
     }
 
+    fn none() -> HashSet<String> {
+        HashSet::new()
+    }
+
     fn job(kind: &str, status: &str, age_days: i64, now: i64) -> JobFact {
         JobFact {
+            id: format!("{kind}-{status}-{age_days}"),
             kind: kind.into(),
             app: "jellyfin".into(),
             status: status.into(),
@@ -728,28 +832,29 @@ mod tests {
     #[test]
     fn only_failures_of_the_last_week_count_and_failed_backups_are_a_problem() {
         let now = 10_000_000;
-        assert_eq!(failure_check(&[], now).status, Status::Ok);
+        assert_eq!(failure_check(&[], now, &none()).status, Status::Ok);
         let old = [
             job("backup", "failed", 8, now),
             job("update", "succeeded", 1, now),
         ];
-        assert_eq!(failure_check(&old, now).status, Status::Ok);
+        assert_eq!(failure_check(&old, now, &none()).status, Status::Ok);
         let rolled = [job("update", "rolled_back", 2, now)];
-        let c = failure_check(&rolled, now);
+        let c = failure_check(&rolled, now, &none());
         assert_eq!(c.status, Status::Warn);
         assert!(c.summary.contains("update of jellyfin rolled back"));
         let backup = [job("backup", "failed", 1, now)];
-        assert_eq!(failure_check(&backup, now).status, Status::Problem);
+        assert_eq!(failure_check(&backup, now, &none()).status, Status::Problem);
         let both = [job("update", "rollback_failed", 1, now)];
-        assert_eq!(failure_check(&both, now).status, Status::Problem);
+        assert_eq!(failure_check(&both, now, &none()).status, Status::Problem);
         let many: Vec<JobFact> = (0..6).map(|_| job("update", "failed", 1, now)).collect();
-        assert!(failure_check(&many, now).summary.contains("and 2 more"));
+        assert!(failure_check(&many, now, &none()).summary.contains("and 2 more"));
     }
 
     #[test]
     fn a_failure_is_fixed_by_a_later_success_of_the_same_app_and_kind_class() {
         let now = 10_000_000;
         let mk = |kind: &str, app: &str, status: &str, age: i64| JobFact {
+            id: format!("{kind}-{app}-{status}-{age}"),
             kind: kind.into(),
             app: app.into(),
             status: status.into(),
@@ -760,37 +865,78 @@ mod tests {
             mk("install", "ring", "failed", 50),
             mk("update", "ring", "succeeded", 10),
         ];
-        assert!(unresolved_failures(&jobs, now - 7 * 86_400).is_empty());
-        assert_eq!(failure_check(&jobs, now).status, Status::Ok);
+        assert!(unresolved_failures(&jobs, now - 7 * 86_400, &none()).is_empty());
+        assert_eq!(failure_check(&jobs, now, &none()).status, Status::Ok);
         // Another app's success doesn't help.
         let other = [
             mk("install", "ring", "failed", 50),
             mk("update", "web", "succeeded", 10),
         ];
-        assert_eq!(unresolved_failures(&other, now - 7 * 86_400).len(), 1);
+        assert_eq!(unresolved_failures(&other, now - 7 * 86_400, &none()).len(), 1);
         // A success BEFORE the failure doesn't help.
         let before = [
             mk("update", "ring", "succeeded", 60),
             mk("update", "ring", "failed", 50),
         ];
-        assert_eq!(unresolved_failures(&before, now - 7 * 86_400).len(), 1);
+        assert_eq!(unresolved_failures(&before, now - 7 * 86_400, &none()).len(), 1);
         // A failed backup is not fixed by a later update, only by a later backup.
         let backup = [
             mk("backup", "ring", "failed", 50),
             mk("update", "ring", "succeeded", 10),
         ];
-        assert_eq!(failure_check(&backup, now).status, Status::Problem);
+        assert_eq!(failure_check(&backup, now, &none()).status, Status::Problem);
         let healed = [
             mk("backup", "ring", "failed", 50),
             mk("backup", "ring", "succeeded", 10),
         ];
-        assert_eq!(failure_check(&healed, now).status, Status::Ok);
+        assert_eq!(failure_check(&healed, now, &none()).status, Status::Ok);
         // A failure after the success stays.
         let again = [
             mk("update", "ring", "succeeded", 50),
             mk("update", "ring", "failed", 10),
         ];
-        assert_eq!(failure_check(&again, now).status, Status::Warn);
+        assert_eq!(failure_check(&again, now, &none()).status, Status::Warn);
+    }
+
+    #[test]
+    fn a_failure_marked_as_fixed_stops_showing_and_only_that_one() {
+        let now = 10_000_000;
+        let jobs = [job("update", "failed", 1, now), job("backup", "failed", 2, now)];
+        let c = failure_check(&jobs, now, &none());
+        assert_eq!(c.items.len(), 2);
+        assert!(
+            c.items
+                .iter()
+                .all(|i| !i.id.is_empty() && i.text.contains(" of "))
+        );
+        let one: HashSet<String> = [jobs[1].id.clone()].into_iter().collect();
+        let c = failure_check(&jobs, now, &one);
+        assert_eq!(c.items.len(), 1);
+        assert_eq!(c.items[0].id, jobs[0].id);
+        assert_eq!(c.status, Status::Warn, "only the update failure is left");
+        let both: HashSet<String> = jobs.iter().map(|j| j.id.clone()).collect();
+        let c = failure_check(&jobs, now, &both);
+        assert_eq!(c.status, Status::Ok);
+        assert!(c.items.is_empty());
+    }
+
+    #[test]
+    fn the_fixed_list_survives_a_restart_and_stays_bounded() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(load_dismissed(dir.path()).is_empty());
+        let ids: HashSet<String> = (0..DISMISSED_MAX + 20).map(|i| format!("job-{i:04}")).collect();
+        save_dismissed(dir.path(), &ids).expect("save");
+        let back = load_dismissed(dir.path());
+        assert_eq!(back.len(), DISMISSED_MAX);
+        assert!(
+            back.contains("job-0519") && !back.contains("job-0000"),
+            "the oldest ids go first"
+        );
+        std::fs::write(dir.path().join("fixed.json"), "not json").expect("write");
+        assert!(
+            load_dismissed(dir.path()).is_empty(),
+            "a broken file means nothing is marked"
+        );
     }
 
     #[test]
