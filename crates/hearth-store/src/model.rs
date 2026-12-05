@@ -147,6 +147,141 @@ pub struct Entry {
     /// Guided setup: questions, first-run steps and a checklist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<crate::setup::Setup>,
+    /// `compose` (default) or `native`: a program installed for a Linux user, with no Docker.
+    #[serde(default, skip_serializing_if = "EntryKind::is_compose")]
+    pub kind: EntryKind,
+    /// How a `native` entry installs, updates and is removed. Required when `kind: native`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativeSpec>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum EntryKind {
+    #[default]
+    Compose,
+    Native,
+}
+
+impl EntryKind {
+    pub fn is_compose(&self) -> bool {
+        *self == EntryKind::Compose
+    }
+}
+
+/// A program Hearth installs into a person's home (not a Docker app).
+///
+/// Everything a native entry runs is a typed [`Step`], never free shell text, so the store's CI
+/// can check every address and the install plan can list exactly what will happen. Steps run as
+/// the Linux user picked at install time (never root).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NativeSpec {
+    /// Hosts the steps may contact. Every address in a step must be on one of them.
+    pub hosts: Vec<String>,
+    /// An address that must exist (CI requests it), e.g. the "latest version" file.
+    pub check_url: String,
+    /// How the download is checked, in plain words (shown before installing).
+    pub integrity: Integrity,
+    /// Commands the host must have (`curl`, `gpg`, `bash`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
+    pub install: Vec<Step>,
+    /// Run by the app's Update button.
+    pub update: Vec<Step>,
+    /// A command that prints the installed version (first word is a path under the home folder).
+    pub version: Vec<String>,
+    /// Files and folders removed on uninstall, relative to the user's home and inside `.local/`.
+    /// The user's own files and settings are never listed here.
+    pub remove: Vec<String>,
+    /// An optional program kept running as the user's service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<NativeService>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Integrity {
+    pub method: IntegrityMethod,
+    /// What is checked and against what, e.g. "SHA-256 of the program from a manifest signed with
+    /// Anthropic's release key".
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum IntegrityMethod {
+    /// A checksum from the same server as the download (catches damage, not a hacked server).
+    Checksum,
+    /// A signature checked against a key fingerprint written in the entry.
+    Signature,
+    /// A signed checksum list.
+    Both,
+}
+
+/// One step. Addresses and arguments may use `{home}`, `{user}`, `{scratch}` (a temporary folder
+/// that is deleted afterwards), `{os}` (`linux`), `{arch}` (`x64` or `arm64`) and the names given
+/// by earlier `fetch_text` steps.
+///
+/// In YAML a step is a one-key map: `- fetch: {url: ..., name: ...}`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum Step {
+    /// Download a short text, check it against `pattern` and keep it as a variable.
+    FetchText { fetch_text: FetchText },
+    /// Download a file into `{scratch}/<name>`.
+    Fetch { fetch: Fetch },
+    /// Check a detached OpenPGP signature of `{scratch}/<file>` with the key in `{scratch}/<key>`;
+    /// fails unless the key has exactly this fingerprint (40 hex digits).
+    GpgVerify { gpg_verify: GpgVerify },
+    /// Check the SHA-256 of `file` (a path) against the string at `path` (dotted) in the JSON file
+    /// `{scratch}/<manifest>`.
+    Sha256Json { sha256_json: Sha256Json },
+    /// Run a program (argument list, no shell) as the user, in `{scratch}`.
+    Run { run: Run },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FetchText {
+    pub url: String,
+    pub var: String,
+    pub pattern: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Fetch {
+    pub url: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GpgVerify {
+    pub key: String,
+    pub fingerprint: String,
+    pub file: String,
+    pub sig: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Sha256Json {
+    pub manifest: String,
+    pub path: String,
+    pub file: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Run {
+    pub argv: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NativeService {
+    /// Name on the install form ("Start a Remote Control server").
+    pub title: String,
+    pub description: String,
+    /// The command (first word under the home folder).
+    pub exec: Vec<String>,
+    /// Ticked when the install form opens.
+    #[serde(default)]
+    pub default: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

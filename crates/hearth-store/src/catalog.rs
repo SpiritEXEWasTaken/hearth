@@ -46,6 +46,9 @@ pub struct IndexApp {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
     pub app_name: String,
+    /// `compose` (omitted) or `native`: the store page says "installs a program on this server".
+    #[serde(default, skip_serializing_if = "crate::model::EntryKind::is_compose")]
+    pub kind: crate::model::EntryKind,
     /// Path of the icon in the catalog, and its sha256.
     pub icon: String,
     pub icon_sha256: String,
@@ -142,11 +145,16 @@ pub fn load_repo(root: &Path) -> Result<Vec<Source>, Vec<String>> {
                 continue;
             }
         };
-        let compose = match read("compose.yaml") {
-            Ok(c) => c,
-            Err(e) => {
-                errors.push(e);
-                continue;
+        // A native entry has no compose file (the lint reports one that has).
+        let compose = if entry.kind == crate::model::EntryKind::Native {
+            std::fs::read_to_string(dir.join("compose.yaml")).unwrap_or_default()
+        } else {
+            match read("compose.yaml") {
+                Ok(c) => c,
+                Err(e) => {
+                    errors.push(e);
+                    continue;
+                }
             }
         };
         let mut variants = BTreeMap::new();
@@ -231,6 +239,7 @@ pub fn build(
             category: e.category.clone(),
             tags: e.tags.clone(),
             app_name: e.app_name.clone(),
+            kind: e.kind,
             icon: icon_path,
             icon_sha256: sha256_hex(&icon_bytes),
             bundle: bundle_path,
