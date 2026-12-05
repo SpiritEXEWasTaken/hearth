@@ -67,6 +67,7 @@ pub fn router(state: State) -> Router {
         .merge(super::api_store::routes())
         .merge(super::notify::routes())
         .merge(super::notify_events::routes())
+        .merge(super::notify_quiet::routes())
         .with_state(state)
 }
 

@@ -159,13 +159,37 @@ fn disk_action(used_percent: u64, announced: bool) -> DiskAction {
 
 // ----- the notifier -----
 
-struct Pending {
-    msg: Message,
+/// Events that go through during quiet hours: something is broken and waiting helps nobody.
+/// (Everything else, recoveries included, is held until quiet hours end.)
+pub const URGENT_EVENTS: &[&str] = &["update_failed", "app_unhealthy", "backup_failed", "disk_full"];
+
+pub fn is_urgent_event(id: &str) -> bool {
+    URGENT_EVENTS.contains(&id)
 }
+
+/// One message on its way: queued for the next send, or held for the end of quiet hours.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Item {
+    pub msg: Message,
+    /// The problem this announces (see [`Notifier::raise`]), so a recovery can cancel it while held.
+    #[serde(default)]
+    pub key: Option<String>,
+    /// Goes through quiet hours.
+    #[serde(default)]
+    pub urgent: bool,
+    /// Never merged with other messages (the weekly digest).
+    #[serde(default)]
+    pub standalone: bool,
+}
+
+/// Held messages kept at most; the oldest are dropped first.
+const HELD_MAX: usize = 200;
 
 pub struct Notifier {
     dir: PathBuf,
-    queue: Mutex<Vec<Pending>>,
+    queue: Mutex<Vec<Item>>,
+    /// Messages waiting for quiet hours to end (`notify/held.json`, so a restart doesn't lose them).
+    held: Mutex<Vec<Item>>,
     active: Mutex<Active>,
     sent: Mutex<VecDeque<i64>>,
     /// Seconds between sends of the queue (`HEARTH_NOTIFY_FLUSH_SECS` shortens it for tests).
@@ -179,6 +203,10 @@ impl Notifier {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
+        let held = std::fs::read_to_string(dir.join("held.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
         let flush_secs = std::env::var("HEARTH_NOTIFY_FLUSH_SECS")
             .ok()
             .and_then(|s| s.parse().ok())
@@ -187,10 +215,19 @@ impl Notifier {
         Notifier {
             dir,
             queue: Mutex::default(),
+            held: Mutex::new(held),
             active: Mutex::new(active),
             sent: Mutex::default(),
             flush_secs,
         }
+    }
+
+    pub(super) fn flush_secs(&self) -> u64 {
+        self.flush_secs
+    }
+
+    pub(super) fn dir(&self) -> &Path {
+        &self.dir
     }
 
     fn configured(&self) -> bool {
@@ -233,15 +270,45 @@ impl Notifier {
         }
     }
 
+    fn save_held(&self, held: &[Item]) {
+        let _ = std::fs::create_dir_all(&self.dir);
+        if held.is_empty() {
+            let _ = std::fs::remove_file(self.dir.join("held.json"));
+        } else if let Ok(t) = serde_json::to_string(held) {
+            let _ = write_file(&self.dir.join("held.json"), &t);
+        }
+    }
+
+    fn push(&self, item: Item) {
+        self.queue.lock().unwrap_or_else(|p| p.into_inner()).push(item);
+    }
+
+    /// How many messages wait for quiet hours to end.
+    pub fn held_count(&self) -> usize {
+        self.held.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
+
     /// Queues a one-off message (something happened).
     pub fn emit(&self, event: &str, msg: Message) {
         if !self.wanted(event) {
             return;
         }
-        self.queue
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(Pending { msg });
+        self.push(Item {
+            msg,
+            key: None,
+            urgent: is_urgent_event(event),
+            standalone: false,
+        });
+    }
+
+    /// Queues the weekly digest. It is its own message, and `now` (the "send one now" button) skips quiet hours.
+    pub fn digest(&self, msg: Message, now: bool) {
+        self.push(Item {
+            msg,
+            key: None,
+            urgent: now,
+            standalone: true,
+        });
     }
 
     /// Queues `msg` unless this problem was already told (see [`raise_decision`]).
@@ -258,15 +325,20 @@ impl Notifier {
             send
         };
         if send {
-            self.queue
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(Pending { msg });
+            self.push(Item {
+                msg,
+                key: Some(key.to_string()),
+                urgent: is_urgent_event(event),
+                standalone: false,
+            });
         }
     }
 
     /// The problem is gone. Sends `recovery` if it had been told (and the event is still on).
-    pub fn resolve(&self, event: &str, key: &str, recovery: Option<Message>) {
+    ///
+    /// If the announcement is still waiting for quiet hours to end, it is cancelled; with a `recovery`
+    /// the morning message then says only "`subject` had a problem and recovered", without it nothing is said.
+    pub fn resolve(&self, event: &str, key: &str, subject: &str, recovery: Option<Message>) {
         let was = {
             let mut a = self.active.lock().unwrap_or_else(|p| p.into_inner());
             let was = resolve_decision(&mut a, key);
@@ -275,14 +347,52 @@ impl Notifier {
             }
             was
         };
-        if let (true, Some(msg)) = (was, recovery)
+        if !was {
+            return;
+        }
+        let cancelled = self.cancel_waiting(key);
+        if let Some(msg) = recovery
             && self.wanted(event)
         {
-            self.queue
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(Pending { msg });
+            let msg = if cancelled && !subject.is_empty() {
+                Message {
+                    level: Level::Ok,
+                    title: format!("{subject} had a problem and recovered"),
+                    lines: vec![],
+                    silent: msg.silent,
+                    link: msg.link,
+                }
+            } else {
+                msg
+            };
+            self.push(Item {
+                msg,
+                key: None,
+                urgent: false,
+                standalone: false,
+            });
         }
+    }
+
+    /// Removes the not-yet-sent announcement of `key` (only a held or, during quiet hours, a queued one).
+    fn cancel_waiting(&self, key: &str) -> bool {
+        let mut cancelled = false;
+        {
+            let mut h = self.held.lock().unwrap_or_else(|p| p.into_inner());
+            let before = h.len();
+            h.retain(|i| i.key.as_deref() != Some(key));
+            if h.len() != before {
+                cancelled = true;
+                self.save_held(&h);
+            }
+        }
+        if super::notify_quiet::is_quiet_now(&self.dir) {
+            let mut q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
+            let before = q.len();
+            q.retain(|i| i.urgent || i.key.as_deref() != Some(key));
+            cancelled |= q.len() != before;
+        }
+        cancelled
     }
 
     fn is_active(&self, key: &str) -> bool {
@@ -297,11 +407,26 @@ impl Notifier {
         a.keys().filter(|k| k.starts_with(prefix)).cloned().collect()
     }
 
-    fn drain(&self) -> Vec<Message> {
+    fn drain_items(&self) -> Vec<Item> {
         std::mem::take(&mut *self.queue.lock().unwrap_or_else(|p| p.into_inner()))
-            .into_iter()
-            .map(|p| p.msg)
-            .collect()
+    }
+
+    #[cfg(test)]
+    fn drain(&self) -> Vec<Message> {
+        self.drain_items().into_iter().map(|i| i.msg).collect()
+    }
+
+    /// One send round: what goes out now, given whether quiet hours are on. Held messages are kept on disk.
+    fn plan_round(&self, quiet: bool, silent_urgent: bool, host: &str) -> Vec<Message> {
+        let queued = self.drain_items();
+        let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        if queued.is_empty() && (quiet || held.is_empty()) {
+            return Vec::new();
+        }
+        let (send, new_held) = plan(quiet, silent_urgent, queued, std::mem::take(&mut *held), host);
+        *held = new_held;
+        self.save_held(&held);
+        send
     }
 
     /// Counts a send against the hourly cap; false when the cap is reached.
@@ -346,6 +471,11 @@ fn emoji(l: Level) -> &'static str {
 
 /// Several queued messages become one: identical ones are merged, a lone one is sent as it is.
 fn combine(msgs: Vec<Message>, host: &str) -> Option<Message> {
+    combine_with(msgs, host, "")
+}
+
+/// [`combine`], with `prefix` in front of the title ("While you were away: ").
+fn combine_with(msgs: Vec<Message>, host: &str, prefix: &str) -> Option<Message> {
     let mut unique: Vec<Message> = Vec::new();
     for m in msgs {
         if !unique.iter().any(|u| u.title == m.title && u.lines == m.lines) {
@@ -353,7 +483,10 @@ fn combine(msgs: Vec<Message>, host: &str) -> Option<Message> {
         }
     }
     if unique.len() <= 1 {
-        return unique.pop();
+        return unique.pop().map(|mut m| {
+            m.title = format!("{prefix}{}", m.title);
+            m
+        });
     }
     let level = unique
         .iter()
@@ -378,7 +511,7 @@ fn combine(msgs: Vec<Message>, host: &str) -> Option<Message> {
     }
     Some(Message {
         level,
-        title: format!("{} notifications from {host}", unique.len()),
+        title: format!("{prefix}{} notifications from {host}", unique.len()),
         lines,
         silent: unique.iter().all(|m| m.silent),
         link: unique.iter().find_map(|m| m.link.clone()),
@@ -386,7 +519,7 @@ fn combine(msgs: Vec<Message>, host: &str) -> Option<Message> {
 }
 
 /// The first line of `text`, at most `max` characters.
-fn short(text: &str, max: usize) -> String {
+pub(super) fn short(text: &str, max: usize) -> String {
     let first = text.lines().next().unwrap_or("").trim();
     if first.chars().count() <= max {
         first.to_string()
@@ -395,24 +528,87 @@ fn short(text: &str, max: usize) -> String {
     }
 }
 
+/// Decides what goes out this round (pure, so it can be tested). Returns the messages to send now and
+/// the messages that stay held.
+///
+/// - Quiet hours: urgent messages go out at once (silently when `silent_urgent`); everything else is held.
+/// - Otherwise: if something was held, it goes out as one "While you were away" message, and urgent
+///   messages are not mixed into it; with nothing held, all queued messages are combined as usual.
+/// - Standalone messages (the digest) are never combined; "send now" ones skip quiet hours.
+fn plan(
+    quiet: bool,
+    silent_urgent: bool,
+    queued: Vec<Item>,
+    held: Vec<Item>,
+    host: &str,
+) -> (Vec<Message>, Vec<Item>) {
+    let mut urgent = Vec::new();
+    let mut normal = Vec::new();
+    let mut alone_now = Vec::new();
+    let mut alone_later = Vec::new();
+    for it in queued {
+        match (it.standalone, it.urgent) {
+            (true, true) => alone_now.push(it),
+            (true, false) => alone_later.push(it),
+            (false, true) => urgent.push(it),
+            (false, false) => normal.push(it),
+        }
+    }
+    let texts = |v: Vec<Item>| v.into_iter().map(|i| i.msg).collect::<Vec<_>>();
+    let mut send = Vec::new();
+    if quiet {
+        let mut held = held;
+        held.extend(normal);
+        held.extend(alone_later);
+        if held.len() > HELD_MAX {
+            let extra = held.len() - HELD_MAX;
+            held.drain(..extra);
+        }
+        if let Some(mut m) = combine(texts(urgent), host) {
+            m.silent = silent_urgent;
+            send.push(m);
+        }
+        send.extend(texts(alone_now));
+        return (send, held);
+    }
+    let (held_alone, held_normal): (Vec<Item>, Vec<Item>) = held.into_iter().partition(|i| i.standalone);
+    if held_normal.is_empty() {
+        let mut all = urgent;
+        all.extend(normal);
+        send.extend(combine(texts(all), host));
+    } else {
+        send.extend(combine(texts(urgent), host));
+        let mut later = held_normal;
+        later.extend(normal);
+        send.extend(combine_with(texts(later), host, "While you were away: "));
+    }
+    send.extend(texts(held_alone));
+    send.extend(texts(alone_later));
+    send.extend(texts(alone_now));
+    (send, Vec::new())
+}
+
 /// Sends what has been queued, every few seconds. Failures are logged and shown in Settings.
 pub async fn dispatcher(state: State) {
     let every = Duration::from_secs(state.notifier.flush_secs);
     loop {
         tokio::time::sleep(every).await;
-        let queued = state.notifier.drain();
-        if queued.is_empty() {
-            continue;
+        if state.notifier.configured() {
+            super::notify_quiet::digest_tick(&state).await;
         }
-        let Some(msg) = combine(queued, &state.hostname) else {
-            continue;
-        };
-        if !state.notifier.allow(super::db::now()) {
-            tracing::warn!("notification dropped: more than {HOURLY_CAP} an hour");
-            continue;
-        }
-        if let Err(e) = notify::send(&state, &msg).await {
-            tracing::warn!("notification not delivered: {e}");
+        let sched = super::notify_quiet::load(state.notifier.dir());
+        let quiet = super::notify_quiet::quiet_active(&sched, super::notify_quiet::now());
+        for msg in state
+            .notifier
+            .plan_round(quiet, sched.quiet.silent_urgent, &state.hostname)
+        {
+            if !state.notifier.allow(super::db::now()) {
+                tracing::warn!("notification dropped: more than {HOURLY_CAP} an hour");
+                continue;
+            }
+            if let Err(e) = notify::send(&state, &msg).await {
+                tracing::warn!("notification not delivered: {e}");
+            }
         }
     }
 }
@@ -420,11 +616,16 @@ pub async fn dispatcher(state: State) {
 // ----- messages -----
 
 /// A link to a Hearth page, when the server has a public address.
-fn link(state: &State, path: &str) -> Option<String> {
+pub(super) fn link(state: &State, path: &str) -> Option<String> {
     state.domain_base().map(|b| format!("https://{b}{path}"))
 }
 
-fn msg(level: Level, title: impl Into<String>, lines: Vec<String>, link: Option<String>) -> Message {
+pub(super) fn msg(
+    level: Level,
+    title: impl Into<String>,
+    lines: Vec<String>,
+    link: Option<String>,
+) -> Message {
     Message {
         level,
         title: title.into(),
@@ -506,19 +707,59 @@ pub fn job_finished(state: &State, job: &Job) {
 
 // ----- the monitor -----
 
+/// Test-only stand-in for what the monitor sees. With `HEARTH_NOTIFY_FAKE_FILE` pointing at a JSON file
+/// that has `"on": true`, the monitor uses these values *instead of* the real apps, disks, reboot status,
+/// certificates and updates (so end-to-end tests can trigger each event). The file is re-read every round.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Fake {
+    on: bool,
+    /// App id -> why it is bad ("reports unhealthy").
+    apps: HashMap<String, String>,
+    /// Mount point -> percent used.
+    disks: HashMap<String, u64>,
+    reboot: bool,
+    /// Certificate name -> days left.
+    certs: HashMap<String, i64>,
+    /// Titles of apps with an update waiting.
+    update_apps: Vec<String>,
+    /// How many system packages have an update.
+    update_system: usize,
+}
+
+fn fake_data() -> Option<Fake> {
+    let path = std::env::var("HEARTH_NOTIFY_FAKE_FILE")
+        .ok()
+        .filter(|p| !p.is_empty())?;
+    let fake: Fake = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    fake.on.then_some(fake)
+}
+
+/// Seconds between monitor rounds (`HEARTH_NOTIFY_MONITOR_SECS` shortens it for tests).
+fn monitor_every() -> Option<u64> {
+    std::env::var("HEARTH_NOTIFY_MONITOR_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .filter(|n| (1..=3600).contains(n))
+}
+
 /// Looks at the server every minute and raises or resolves problems.
 pub async fn monitor(state: State) {
-    tokio::time::sleep(Duration::from_secs(90)).await;
+    let every = monitor_every();
+    tokio::time::sleep(Duration::from_secs(every.unwrap_or(90))).await;
     let mut watch = AppWatch::default();
     loop {
-        if state.notifier.configured() {
-            check_apps(&state, &mut watch).await;
-            check_disks(&state).await;
-            check_reboot(&state);
-            check_certs(&state);
-            check_updates(&state).await;
+        // With a test interval set, only the fake data is looked at: the real server must not
+        // add messages to the end-to-end tests that run beside this one.
+        let fake = fake_data();
+        if state.notifier.configured() && (every.is_none() || fake.is_some()) {
+            check_apps(&state, &mut watch, fake.as_ref()).await;
+            check_disks(&state, fake.as_ref()).await;
+            check_reboot(&state, fake.as_ref());
+            check_certs(&state, fake.as_ref());
+            check_updates(&state, fake.as_ref()).await;
         }
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        tokio::time::sleep(Duration::from_secs(every.unwrap_or(60))).await;
     }
 }
 
@@ -546,7 +787,49 @@ fn app_problem(a: &AppSummary, desired_running: bool, restart_jump: bool) -> Opt
 /// Polls in a row an app must be bad before it is announced (updates restart apps for a moment).
 const BAD_POLLS: u32 = 2;
 
-async fn check_apps(state: &State, watch: &mut AppWatch) {
+/// The app problem is told (after [`BAD_POLLS`] bad rounds in a row) or its recovery.
+fn app_verdict(state: &State, watch: &mut AppWatch, id: &str, title: &str, problem: Option<String>) {
+    let key = format!("app:{id}");
+    match problem {
+        Some(why) => {
+            let n = watch.bad_polls.entry(id.to_string()).or_insert(0);
+            *n += 1;
+            if *n >= BAD_POLLS {
+                let m = msg(
+                    Level::Failed,
+                    format!("{title} {why}"),
+                    vec!["Open Hearth to see its log and restart it.".into()],
+                    link(state, &format!("/apps/{id}")),
+                );
+                state.notifier.raise("app_unhealthy", &key, "", 0, m);
+            }
+        }
+        None => {
+            watch.bad_polls.remove(id);
+            let m = msg(
+                Level::Ok,
+                format!("{title} is healthy again"),
+                vec![],
+                link(state, &format!("/apps/{id}")),
+            );
+            state.notifier.resolve("app_unhealthy", &key, title, Some(m));
+        }
+    }
+}
+
+async fn check_apps(state: &State, watch: &mut AppWatch, fake: Option<&Fake>) {
+    if let Some(f) = fake {
+        for (id, why) in &f.apps {
+            app_verdict(state, watch, id, id, Some(why.clone()));
+        }
+        for key in state.notifier.active_keys("app:") {
+            let id = key.trim_start_matches("app:").to_string();
+            if !f.apps.contains_key(&id) {
+                app_verdict(state, watch, &id, &id, None);
+            }
+        }
+        return;
+    }
     let (apps, warnings) = super::apps::list(state).await;
     if apps.is_empty() && !warnings.is_empty() {
         return; // Docker didn't answer: that tells nothing about the apps.
@@ -572,37 +855,13 @@ async fn check_apps(state: &State, watch: &mut AppWatch) {
             .insert(a.id.clone(), restarts)
             .is_some_and(|prev| restarts >= prev + 3);
         let desired = state.with_db(|db| db.desired(&a.id)).ok().flatten();
-        let key = format!("app:{}", a.id);
-        match app_problem(&a, desired == Some(super::db::Desired::Running), jump) {
-            Some(why) => {
-                let n = watch.bad_polls.entry(a.id.clone()).or_insert(0);
-                *n += 1;
-                if *n >= BAD_POLLS {
-                    let m = msg(
-                        Level::Failed,
-                        format!("{} {why}", a.title),
-                        vec!["Open Hearth to see its log and restart it.".into()],
-                        link(state, &format!("/apps/{}", a.id)),
-                    );
-                    state.notifier.raise("app_unhealthy", &key, "", 0, m);
-                }
-            }
-            None => {
-                watch.bad_polls.remove(&a.id);
-                let m = msg(
-                    Level::Ok,
-                    format!("{} is healthy again", a.title),
-                    vec![],
-                    link(state, &format!("/apps/{}", a.id)),
-                );
-                state.notifier.resolve("app_unhealthy", &key, Some(m));
-            }
-        }
+        let problem = app_problem(&a, desired == Some(super::db::Desired::Running), jump).map(str::to_string);
+        app_verdict(state, watch, &a.id, &a.title, problem);
     }
     // Apps that were removed can't recover: forget them quietly.
     for key in state.notifier.active_keys("app:") {
         if !seen.iter().any(|id| format!("app:{id}") == key) {
-            state.notifier.resolve("app_unhealthy", &key, None);
+            state.notifier.resolve("app_unhealthy", &key, "", None);
         }
     }
 }
@@ -611,22 +870,34 @@ fn gb(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / 1e9)
 }
 
-async fn check_disks(state: &State) {
-    let stats = super::stats::collect().await;
-    for d in stats.disks {
-        if d.total_bytes == 0 {
-            continue;
-        }
-        let used = d.total_bytes.saturating_sub(d.available_bytes);
-        let pct = used * 100 / d.total_bytes;
-        let key = format!("disk:{}", d.mount);
+async fn check_disks(state: &State, fake: Option<&Fake>) {
+    // (mount, percent used, bytes free)
+    let disks: Vec<(String, u64, u64)> = match fake {
+        Some(f) => f
+            .disks
+            .iter()
+            .map(|(m, p)| (m.clone(), *p, 100u64.saturating_sub(*p) * 1_000_000_000))
+            .collect(),
+        None => super::stats::collect()
+            .await
+            .disks
+            .into_iter()
+            .filter(|d| d.total_bytes > 0)
+            .map(|d| {
+                let used = d.total_bytes.saturating_sub(d.available_bytes);
+                (d.mount, used * 100 / d.total_bytes, d.available_bytes)
+            })
+            .collect(),
+    };
+    for (mount, pct, free) in disks {
+        let key = format!("disk:{mount}");
         match disk_action(pct, state.notifier.is_active(&key)) {
             DiskAction::Raise => {
                 let m = msg(
                     Level::Warn,
                     "Disk nearly full",
                     vec![
-                        format!("{} is {pct}% full, {} free.", d.mount, gb(d.available_bytes)),
+                        format!("{mount} is {pct}% full, {} free.", gb(free)),
                         "Free some space, or remove old images in Hearth.".into(),
                     ],
                     link(state, "/system"),
@@ -637,44 +908,59 @@ async fn check_disks(state: &State) {
                 let m = msg(
                     Level::Ok,
                     "Disk space is back to normal",
-                    vec![format!("{} is {pct}% full.", d.mount)],
+                    vec![format!("{mount} is {pct}% full.")],
                     None,
                 );
-                state.notifier.resolve("disk_full", &key, Some(m));
+                state
+                    .notifier
+                    .resolve("disk_full", &key, &format!("Disk {mount}"), Some(m));
             }
             DiskAction::Nothing => {}
         }
     }
 }
 
-fn check_reboot(state: &State) {
-    let r = state.system.get().reboot;
-    if r.needed {
+fn check_reboot(state: &State, fake: Option<&Fake>) {
+    let (needed, reason) = match fake {
+        Some(f) => (f.reboot, "A new kernel is installed.".to_string()),
+        None => {
+            let r = state.system.get().reboot;
+            (
+                r.needed,
+                r.reasons.first().map(|s| short(s, 140)).unwrap_or_default(),
+            )
+        }
+    };
+    if needed {
         let m = msg(
             Level::Warn,
             "A reboot is needed",
-            vec![
-                r.reasons.first().map(|s| short(s, 140)).unwrap_or_default(),
-                "Hearth never reboots by itself: pick a good time.".into(),
-            ],
+            vec![reason, "Hearth never reboots by itself: pick a good time.".into()],
             link(state, "/system"),
         );
         // Once per pending reboot; a reminder after a week if it is still pending.
         state.notifier.raise("reboot_pending", "reboot", "", 7 * 86400, m);
     } else {
-        state.notifier.resolve("reboot_pending", "reboot", None);
+        state.notifier.resolve("reboot_pending", "reboot", "", None);
     }
 }
 
-fn check_certs(state: &State) {
+fn check_certs(state: &State, fake: Option<&Fake>) {
     let now = super::db::now();
-    for c in super::domain::status(state).certificates {
-        let key = format!("cert:{}", c.name);
-        let days = (c.expires_at - now) / 86400;
+    let certs: Vec<(String, i64)> = match fake {
+        Some(f) => f.certs.iter().map(|(n, d)| (n.clone(), *d)).collect(),
+        None => super::domain::status(state)
+            .certificates
+            .into_iter()
+            .map(|c| (c.name, (c.expires_at - now) / 86400))
+            .collect(),
+    };
+    for (name, days) in certs {
+        let key = format!("cert:{name}");
         if days < 14 {
             let m = msg(
                 Level::Warn,
-                format!("Certificate for {} expires in {} days", c.name, days.max(0)),
+                format!("Certificate for {name} expires in {} days", days.max(0)),
                 vec!["Automatic renewal isn't working. Open Settings → HTTPS and press Renew now.".into()],
                 link(state, "/settings#https"),
             );
@@ -682,16 +968,19 @@ fn check_certs(state: &State) {
         } else {
             let m = msg(
                 Level::Ok,
-                format!("Certificate for {} was renewed", c.name),
+                format!("Certificate for {name} was renewed"),
                 vec![],
                 None,
             );
-            state.notifier.resolve("cert_expiring", &key, Some(m));
+            state
+                .notifier
+                .resolve("cert_expiring", &key, &format!("Certificate for {name}"), Some(m));
         }
     }
 }
 
-async fn check_updates(state: &State) {
+/// Titles of apps with an update waiting, and the ids and number of security fixes of system updates.
+async fn waiting_updates(state: &State) -> (Vec<String>, Vec<String>, usize) {
     let (apps, _) = super::apps::list(state).await;
     let mut names: Vec<String> = apps
         .iter()
@@ -706,20 +995,18 @@ async fn check_updates(state: &State) {
     names.sort();
     let sys = state.system.get().updates;
     let security = sys.iter().filter(|u| u.security).count();
-    if names.is_empty() && sys.is_empty() {
-        state.notifier.resolve("updates_available", "updates", None);
-        return;
-    }
-    let mut ids: Vec<&str> = sys.iter().map(|u| u.id.as_str()).collect();
+    let mut ids: Vec<String> = sys.iter().map(|u| u.id.clone()).collect();
     ids.sort();
-    let fingerprint = {
-        use sha2::{Digest, Sha256};
-        let mut h = Sha256::new();
-        h.update(names.join("\n"));
-        h.update("\u{0}");
-        h.update(ids.join("\n"));
-        hex::encode(&h.finalize()[..8])
-    };
+    (names, ids, security)
+}
+
+/// What the digest and the "updates are waiting" message say about updates, from [`waiting_updates`].
+pub(super) async fn update_lines(state: &State) -> (usize, Vec<String>) {
+    let (names, ids, security) = waiting_updates(state).await;
+    (names.len() + ids.len(), update_text(&names, ids.len(), security))
+}
+
+fn update_text(names: &[String], system: usize, security: usize) -> Vec<String> {
     let mut lines = Vec::new();
     if !names.is_empty() {
         let shown: Vec<&str> = names.iter().take(6).map(String::as_str).collect();
@@ -734,13 +1021,39 @@ async fn check_updates(state: &State) {
             }
         ));
     }
-    if !sys.is_empty() {
-        lines.push(format!("System: {} package(s), {security} security", sys.len()));
+    if system > 0 {
+        lines.push(format!("System: {system} package(s), {security} security"));
     }
+    lines
+}
+
+async fn check_updates(state: &State, fake: Option<&Fake>) {
+    let (mut names, ids, security) = match fake {
+        Some(f) => {
+            let mut n = f.update_apps.clone();
+            n.sort();
+            (n, (0..f.update_system).map(|i| format!("fake-{i}")).collect(), 0)
+        }
+        None => waiting_updates(state).await,
+    };
+    names.sort();
+    if names.is_empty() && ids.is_empty() {
+        state.notifier.resolve("updates_available", "updates", "", None);
+        return;
+    }
+    let fingerprint = {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(names.join("\n"));
+        h.update("\u{0}");
+        h.update(ids.join("\n"));
+        hex::encode(&h.finalize()[..8])
+    };
+    let mut lines = update_text(&names, ids.len(), security);
     lines.push("Open Hearth → Updates to review them.".into());
     let m = msg(
         Level::Info,
-        format!("{} update(s) waiting", names.len() + sys.len()),
+        format!("{} update(s) waiting", names.len() + ids.len()),
         lines,
         link(state, "/"),
     );
@@ -878,8 +1191,11 @@ async fn sample(AxState(st): AxState<State>, p: Principal, Json(b): Json<SampleB
     }
     let mut q = st.notifier.queue.lock().unwrap_or_else(|p| p.into_inner());
     for id in &b.ids {
-        q.push(Pending {
+        q.push(Item {
             msg: sample_message(id, &st.hostname),
+            key: None,
+            urgent: is_urgent_event(id),
+            standalone: false,
         });
     }
     ok(json!({ "queued": b.ids.len(), "sent_within_secs": st.notifier.flush_secs }))
@@ -1015,11 +1331,13 @@ mod tests {
         n2.resolve(
             "app_unhealthy",
             "app:a",
+            "A",
             Some(m(Level::Ok, "A is healthy again", "")),
         );
         n2.resolve(
             "app_unhealthy",
             "app:a",
+            "A",
             Some(m(Level::Ok, "A is healthy again", "")),
         );
         let out = n2.drain();
@@ -1032,7 +1350,7 @@ mod tests {
         let (_t, n) = notifier(true);
         n.raise("reboot_pending", "reboot", "", 0, m(Level::Warn, "reboot", ""));
         n.drain();
-        n.resolve("reboot_pending", "reboot", None);
+        n.resolve("reboot_pending", "reboot", "", None);
         assert!(n.drain().is_empty());
         assert!(!n.is_active("reboot"));
     }
@@ -1136,5 +1454,294 @@ mod tests {
             app_problem(&app(AppState::Running, Some("healthy")), true, false),
             None
         );
+    }
+
+    // ----- quiet hours: what is held, what goes through -----
+
+    fn item(level: Level, title: &str, urgent: bool) -> Item {
+        Item {
+            msg: m(level, title, "detail"),
+            key: None,
+            urgent,
+            standalone: false,
+        }
+    }
+
+    fn titles(v: &[Message]) -> Vec<String> {
+        v.iter().map(|m| m.title.clone()).collect()
+    }
+
+    #[test]
+    fn during_quiet_hours_only_urgent_messages_go_out_and_the_rest_is_held() {
+        let queued = vec![
+            item(Level::Info, "3 update(s) waiting", false),
+            item(Level::Failed, "Backup of Jellyfin failed", true),
+            item(Level::Ok, "Jellyfin is healthy again", false),
+        ];
+        let (send, held) = plan(true, false, queued, vec![], "jarvis");
+        assert_eq!(titles(&send), ["Backup of Jellyfin failed"]);
+        assert!(!send[0].silent, "loud unless asked");
+        assert_eq!(held.len(), 2);
+    }
+
+    #[test]
+    fn urgent_messages_can_be_made_silent_during_quiet_hours_only() {
+        let urgent = || vec![item(Level::Failed, "Update failed", true)];
+        let (quiet, _) = plan(true, true, urgent(), vec![], "jarvis");
+        assert!(quiet[0].silent);
+        let (day, _) = plan(false, true, urgent(), vec![], "jarvis");
+        assert!(!day[0].silent, "outside quiet hours the setting does nothing");
+    }
+
+    #[test]
+    fn when_quiet_hours_end_the_held_messages_arrive_as_one() {
+        let (_, held) = plan(
+            true,
+            false,
+            vec![
+                item(Level::Info, "3 update(s) waiting", false),
+                item(Level::Warn, "A reboot is needed", false),
+            ],
+            vec![],
+            "jarvis",
+        );
+        let (send, left) = plan(
+            false,
+            false,
+            vec![item(Level::Info, "Jellyfin was updated", false)],
+            held,
+            "jarvis",
+        );
+        assert!(left.is_empty());
+        assert_eq!(send.len(), 1);
+        assert_eq!(send[0].title, "While you were away: 3 notifications from jarvis");
+        assert_eq!(send[0].lines.len(), 3);
+    }
+
+    #[test]
+    fn one_held_message_keeps_its_own_title_after_the_prefix() {
+        let (_, held) = plan(
+            true,
+            false,
+            vec![item(Level::Warn, "A reboot is needed", false)],
+            vec![],
+            "jarvis",
+        );
+        let (send, _) = plan(false, false, vec![], held, "jarvis");
+        assert_eq!(titles(&send), ["While you were away: A reboot is needed"]);
+    }
+
+    #[test]
+    fn an_urgent_message_just_after_quiet_hours_is_not_mixed_into_the_morning_summary() {
+        let (_, held) = plan(
+            true,
+            false,
+            vec![item(Level::Info, "Updates", false)],
+            vec![],
+            "jarvis",
+        );
+        let (send, _) = plan(
+            false,
+            false,
+            vec![item(Level::Failed, "Disk nearly full", true)],
+            held,
+            "jarvis",
+        );
+        assert_eq!(
+            titles(&send),
+            ["Disk nearly full", "While you were away: Updates"]
+        );
+    }
+
+    #[test]
+    fn without_quiet_hours_nothing_changes_and_nothing_is_held() {
+        let (send, held) = plan(
+            false,
+            false,
+            vec![item(Level::Info, "A", false), item(Level::Failed, "B", true)],
+            vec![],
+            "jarvis",
+        );
+        assert!(held.is_empty());
+        assert_eq!(send.len(), 1);
+        assert_eq!(send[0].title, "2 notifications from jarvis");
+    }
+
+    #[test]
+    fn the_digest_is_never_combined_and_send_now_skips_quiet_hours() {
+        let digest = |urgent| Item {
+            standalone: true,
+            ..item(Level::Info, "Weekly report for jarvis", urgent)
+        };
+        // Scheduled digest during quiet hours: held, then sent on its own after the summary.
+        let (send, held) = plan(
+            true,
+            false,
+            vec![digest(false), item(Level::Info, "Updates", false)],
+            vec![],
+            "jarvis",
+        );
+        assert!(send.is_empty());
+        let (send, _) = plan(false, false, vec![], held, "jarvis");
+        assert_eq!(
+            titles(&send),
+            ["While you were away: Updates", "Weekly report for jarvis"]
+        );
+        // "Send one now": goes out in quiet hours.
+        let (send, held) = plan(true, false, vec![digest(true)], vec![], "jarvis");
+        assert_eq!(titles(&send), ["Weekly report for jarvis"]);
+        assert!(held.is_empty());
+    }
+
+    #[test]
+    fn the_held_list_has_a_limit() {
+        let many: Vec<Item> = (0..HELD_MAX + 20)
+            .map(|i| item(Level::Info, &format!("m{i}"), false))
+            .collect();
+        let (_, held) = plan(true, false, many, vec![], "jarvis");
+        assert_eq!(held.len(), HELD_MAX);
+        assert_eq!(held[0].msg.title, "m20", "the oldest go first");
+    }
+
+    #[test]
+    fn urgent_events_are_the_ones_agreed() {
+        for id in ["update_failed", "app_unhealthy", "backup_failed", "disk_full"] {
+            assert!(is_urgent_event(id), "{id}");
+        }
+        for id in [
+            "updates_available",
+            "update_applied",
+            "reboot_pending",
+            "cert_expiring",
+        ] {
+            assert!(!is_urgent_event(id), "{id}");
+        }
+        assert!(URGENT_EVENTS.iter().all(|e| def(e).is_some()));
+    }
+
+    #[test]
+    fn a_urgent_event_is_marked_urgent_when_queued_and_recoveries_never_are() {
+        let (_t, n) = notifier(true);
+        n.emit("backup_failed", m(Level::Failed, "x", "y"));
+        n.raise("app_unhealthy", "app:a", "", 0, m(Level::Failed, "x", "y"));
+        n.raise("cert_expiring", "cert:a", "", 0, m(Level::Warn, "x", "y"));
+        n.resolve(
+            "app_unhealthy",
+            "app:a",
+            "A",
+            Some(m(Level::Ok, "A is healthy again", "")),
+        );
+        let flags: Vec<bool> = n.drain_items().iter().map(|i| i.urgent).collect();
+        assert_eq!(flags, [true, true, false, false]);
+    }
+
+    #[test]
+    fn held_messages_survive_a_restart() {
+        let (t, n) = notifier(true);
+        n.raise(
+            "cert_expiring",
+            "cert:a",
+            "",
+            0,
+            m(Level::Warn, "Certificate expires", "soon"),
+        );
+        assert!(n.plan_round(true, false, "jarvis").is_empty(), "held, not sent");
+        assert_eq!(n.held_count(), 1);
+        let again = Notifier::new(t.path());
+        assert_eq!(again.held_count(), 1);
+        let out = again.plan_round(false, false, "jarvis");
+        assert_eq!(titles(&out), ["While you were away: Certificate expires"]);
+        assert_eq!(again.held_count(), 0);
+        assert!(
+            !t.path().join("notify").join("held.json").exists(),
+            "nothing left on disk"
+        );
+    }
+
+    #[test]
+    fn a_problem_that_came_and_went_during_quiet_hours_becomes_one_line() {
+        let (_t, n) = notifier(true);
+        n.raise(
+            "cert_expiring",
+            "cert:a",
+            "",
+            0,
+            m(Level::Warn, "Certificate for a expires in 5 days", "x"),
+        );
+        assert!(n.plan_round(true, false, "jarvis").is_empty());
+        n.resolve(
+            "cert_expiring",
+            "cert:a",
+            "Certificate for a",
+            Some(m(Level::Ok, "Certificate for a was renewed", "")),
+        );
+        assert_eq!(n.held_count(), 0, "the announcement is cancelled");
+        assert!(
+            n.plan_round(true, false, "jarvis").is_empty(),
+            "the one line waits too"
+        );
+        assert_eq!(n.held_count(), 1);
+        let out = n.plan_round(false, false, "jarvis");
+        assert_eq!(
+            titles(&out),
+            ["While you were away: Certificate for a had a problem and recovered"]
+        );
+        assert_eq!(out[0].level, Level::Ok);
+    }
+
+    #[test]
+    fn a_held_problem_that_resolves_without_a_recovery_message_is_dropped_silently() {
+        let (_t, n) = notifier(true);
+        n.raise(
+            "reboot_pending",
+            "reboot",
+            "",
+            0,
+            m(Level::Warn, "A reboot is needed", "x"),
+        );
+        assert!(n.plan_round(true, false, "jarvis").is_empty());
+        n.resolve("reboot_pending", "reboot", "", None);
+        assert_eq!(n.held_count(), 0);
+        assert!(
+            n.plan_round(false, false, "jarvis").is_empty(),
+            "nothing to say in the morning"
+        );
+    }
+
+    #[test]
+    fn a_problem_told_before_quiet_hours_still_gets_its_recovery_message() {
+        let (_t, n) = notifier(true);
+        n.raise(
+            "app_unhealthy",
+            "app:a",
+            "",
+            0,
+            m(Level::Failed, "A is unhealthy", "x"),
+        );
+        assert_eq!(
+            n.plan_round(false, false, "jarvis").len(),
+            1,
+            "told at once (not quiet yet)"
+        );
+        n.resolve(
+            "app_unhealthy",
+            "app:a",
+            "A",
+            Some(m(Level::Ok, "A is healthy again", "")),
+        );
+        // Quiet now: the recovery waits, and is not turned into "had a problem" (nothing was cancelled).
+        assert!(n.plan_round(true, false, "jarvis").is_empty());
+        let out = n.plan_round(false, false, "jarvis");
+        assert_eq!(titles(&out), ["While you were away: A is healthy again"]);
+    }
+
+    #[test]
+    fn the_fake_monitor_file_is_ignored_unless_switched_on() {
+        let f: Fake = serde_json::from_str(r#"{"disks":{"/":95}}"#).expect("json");
+        assert!(!f.on);
+        let f: Fake =
+            serde_json::from_str(r#"{"on":true,"apps":{"jellyfin":"reports unhealthy"},"reboot":true}"#)
+                .expect("json");
+        assert!(f.on && f.reboot && f.apps.contains_key("jellyfin"));
     }
 }

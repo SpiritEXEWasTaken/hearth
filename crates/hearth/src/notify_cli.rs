@@ -80,6 +80,66 @@ fn print_status(v: &Value) {
     }
 }
 
+fn print_quiet(v: &Value) {
+    let q = &v["quiet"];
+    let on = q["enabled"].as_bool() == Some(true);
+    println!(
+        "Quiet hours: {} ({} to {}, server time {}, {})",
+        if on { "on" } else { "off" },
+        q["from"].as_str().unwrap_or(""),
+        q["to"].as_str().unwrap_or(""),
+        v["now_local"].as_str().unwrap_or(""),
+        v["timezone"].as_str().unwrap_or("")
+    );
+    if on {
+        println!(
+            "  quiet right now: {}; {} message(s) held",
+            if q["active"].as_bool() == Some(true) {
+                "yes"
+            } else {
+                "no"
+            },
+            q["held"]
+        );
+    }
+    let urgent: Vec<&str> = q["urgent_events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.as_str())
+        .collect();
+    println!(
+        "  urgent (always sent{}): {}",
+        if q["silent_urgent"].as_bool() == Some(true) {
+            ", without sound"
+        } else {
+            ""
+        },
+        urgent.join(", ")
+    );
+}
+
+fn print_digest(v: &Value) {
+    let d = &v["digest"];
+    if d["enabled"].as_bool() == Some(true) {
+        println!(
+            "Weekly digest: on, {} at {} (server time). Next: {}",
+            d["day"].as_str().unwrap_or(""),
+            d["time"].as_str().unwrap_or(""),
+            d["next_local"].as_str().unwrap_or("-")
+        );
+    } else {
+        println!(
+            "Weekly digest: off ({} at {} when on)",
+            d["day"].as_str().unwrap_or(""),
+            d["time"].as_str().unwrap_or("")
+        );
+    }
+    if let Some(ts) = d["last_sent_at"].as_i64() {
+        println!("  last sent: {}", ago(ts));
+    }
+}
+
 pub async fn run(cmd: &NotifyCmd, g: &Global) -> Result<ExitCode, Error> {
     let c = Client::new(&g.socket);
     let json = g.json;
@@ -165,6 +225,82 @@ pub async fn run(cmd: &NotifyCmd, g: &Global) -> Result<ExitCode, Error> {
             });
         }
         NotifyCmd::Events(cmd) => return events(cmd, &c, g).await,
+        NotifyCmd::QuietHours {
+            on,
+            off,
+            from,
+            to,
+            silent_urgent,
+            loud_urgent,
+        } => {
+            let mut body = serde_json::Map::new();
+            if *on || *off {
+                body.insert("enabled".into(), json!(*on));
+            }
+            if let Some(f) = from {
+                body.insert("from".into(), json!(f));
+            }
+            if let Some(t) = to {
+                body.insert("to".into(), json!(t));
+            }
+            if *silent_urgent || *loud_urgent {
+                body.insert("silent_urgent".into(), json!(*silent_urgent));
+            }
+            if body.is_empty() {
+                let v: Value = c.get("/v1/notify/schedule").await?;
+                out(json, &v, print_quiet);
+            } else if g.dry_run {
+                out(json, &json!({ "would_set": body }), |_| {
+                    println!("Would change quiet hours: {}", Value::Object(body.clone()))
+                });
+            } else {
+                let v: Value = c.call_put("/v1/notify/quiet-hours", Value::Object(body)).await?;
+                out(json, &v, print_quiet);
+            }
+        }
+        NotifyCmd::Digest {
+            on,
+            off,
+            day,
+            time,
+            now,
+        } => {
+            let mut body = serde_json::Map::new();
+            if *on || *off {
+                body.insert("enabled".into(), json!(*on));
+            }
+            if let Some(d) = day {
+                body.insert("day".into(), json!(d));
+            }
+            if let Some(t) = time {
+                body.insert("time".into(), json!(t));
+            }
+            if g.dry_run {
+                out(json, &json!({ "would_set": body, "would_send_now": now }), |_| {
+                    println!(
+                        "Would change the digest: {}{}",
+                        Value::Object(body.clone()),
+                        if *now { " and send one now" } else { "" }
+                    )
+                });
+                return Ok(ExitCode::Ok);
+            }
+            if !body.is_empty() {
+                let v: Value = c.call_put("/v1/notify/digest", Value::Object(body)).await?;
+                if !(json && *now) {
+                    out(json, &v, print_digest);
+                }
+            }
+            if *now {
+                let v: Value = c.post("/v1/notify/digest/send", None).await?;
+                out(json, &v, |v| {
+                    println!("Digest queued; it arrives within {} s.", v["sent_within_secs"])
+                });
+            } else if !*on && !*off && day.is_none() && time.is_none() {
+                let v: Value = c.get("/v1/notify/schedule").await?;
+                out(json, &v, print_digest);
+            }
+        }
         NotifyCmd::RemoveTelegram => {
             if g.dry_run {
                 out(json, &json!({"would_remove": true}), |_| {

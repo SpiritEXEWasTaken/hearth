@@ -556,6 +556,45 @@ pub enum NotifyCmd {
     /// Which events are sent: list, switch on or off, send samples.
     #[command(subcommand)]
     Events(EventsCmd),
+    /// Quiet hours (server time): show them, or switch on/off and set the window. Urgent problems always get through.
+    QuietHours {
+        /// Switch quiet hours on.
+        #[arg(long, conflicts_with = "off")]
+        on: bool,
+        /// Switch quiet hours off.
+        #[arg(long)]
+        off: bool,
+        /// Start, HH:MM (the window may cross midnight, like 22:00 to 07:00).
+        #[arg(long)]
+        from: Option<String>,
+        /// End, HH:MM.
+        #[arg(long)]
+        to: Option<String>,
+        /// Urgent messages during quiet hours arrive without a sound.
+        #[arg(long, conflicts_with = "loud_urgent")]
+        silent_urgent: bool,
+        /// Urgent messages during quiet hours make a sound (the default).
+        #[arg(long)]
+        loud_urgent: bool,
+    },
+    /// The weekly digest (off by default): show it, change it, or send one now.
+    Digest {
+        /// Switch the weekly digest on.
+        #[arg(long, conflicts_with = "off")]
+        on: bool,
+        /// Switch the weekly digest off.
+        #[arg(long)]
+        off: bool,
+        /// Day: mon, tue, wed, thu, fri, sat or sun.
+        #[arg(long)]
+        day: Option<String>,
+        /// Time, HH:MM (server time).
+        #[arg(long)]
+        time: Option<String>,
+        /// Send a digest now (ignores quiet hours); it arrives within a few seconds.
+        #[arg(long)]
+        now: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
