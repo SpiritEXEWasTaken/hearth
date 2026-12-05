@@ -96,6 +96,36 @@ function f(){const t=q.value.trim().toLowerCase();for(const c of cards){const ok
 q.addEventListener('input',f);for(const ch of chips)ch.addEventListener('click',()=>{cat=ch.dataset.cat;for(const x of chips)x.setAttribute('aria-pressed',x===ch);f()});
 "#;
 
+/// The "Add to Hearth" redirect page's script. The Hearth address is typed once and kept in this
+/// browser only (localStorage); links carry no address, so a link can't send you elsewhere.
+const REDIRECT_JS: &str = r#"
+const K='hearth-address',msg=document.getElementById('msg'),form=document.getElementById('form'),inp=document.getElementById('addr'),what=document.getElementById('what');
+const q=new URLSearchParams(location.search),out=new URLSearchParams();
+for(const [k,v] of q)if(['type','entry','addons','app','section','url'].includes(k)||k.startsWith('opt.'))out.set(k,v);
+function clean(a){a=(a||'').trim().replace(/\/+$/,'');try{const u=new URL(a);if(u.protocol!=='https:'&&u.protocol!=='http:')return '';if(u.username||u.password||u.search||u.hash||u.pathname!=='/')return '';return u.origin}catch{return ''}}
+what.textContent=out.get('type')?('Link: '+out.get('type')+(out.get('entry')||out.get('app')?' '+(out.get('entry')||out.get('app')):'')):'No link given';
+function go(a){location.href=a+'/link?'+out.toString()}
+const saved=clean(localStorage.getItem('hearth-address'));
+if(!out.get('type')){msg.textContent='This page forwards "Add to Hearth" links to your own Hearth. This link is missing its type.';form.hidden=true}
+else if(saved&&!q.has('change')){msg.textContent='Opening your Hearth at '+saved+' …';form.hidden=true;setTimeout(()=>go(saved),400)}
+else{msg.textContent='Enter your Hearth address, for example https://jarvis.example.ts.net. It is kept in this browser only and is never sent to this website.';inp.value=saved}
+form.addEventListener('submit',e=>{e.preventDefault();const a=clean(inp.value);if(!a){msg.textContent='That is not a valid address. Use https://name (or http://name:port on your home network), with no path.';return}localStorage.setItem('hearth-address',a);go(a)});
+document.getElementById('forget').addEventListener('click',()=>{localStorage.removeItem('hearth-address');q.set('change','1');location.search=q.toString()});
+"#;
+
+const BADGE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="132" height="28" role="img" aria-label="Add to Hearth"><rect width="132" height="28" rx="6" fill="#d9541e"/><text x="66" y="18.5" fill="#fff" font-family="Verdana,DejaVu Sans,sans-serif" font-size="12" font-weight="bold" text-anchor="middle">Add to Hearth</text></svg>"##;
+
+fn redirect_page() -> String {
+    let body = "<header><a href=\"../../\">← All apps</a></header><main><h1>Add to Hearth</h1>\
+<p id=what></p><p id=msg></p>\
+<form id=form><input id=addr type=url placeholder=\"https://your-hearth\" aria-label=\"Your Hearth address\" required> \
+<button type=submit>Open in my Hearth</button></form>\
+<p><button id=forget type=button>Forget or change my address</button></p>\
+<p>Nothing is installed by a link. Your Hearth opens the matching page and shows the plan first; you confirm there.</p>\
+</main><script src=\"redirect.js\"></script>";
+    page("Add to Hearth", "../../", body)
+}
+
 fn page(title: &str, root: &str, body: &str) -> String {
     format!(
         "<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">\
@@ -120,6 +150,11 @@ pub fn write(out: &Path, index: &Index, bundles: &[Bundle]) -> std::io::Result<(
     std::fs::write(out.join("style.css"), CSS)?;
     std::fs::write(out.join("store.js"), JS)?;
     std::fs::write(out.join(".nojekyll"), "")?;
+    let r = out.join("hearth").join("redirect");
+    std::fs::create_dir_all(&r)?;
+    std::fs::write(r.join("index.html"), redirect_page())?;
+    std::fs::write(r.join("redirect.js"), REDIRECT_JS)?;
+    std::fs::write(out.join("hearth").join("badge.svg"), BADGE_SVG)?;
     let mut cards = String::new();
     for a in &index.apps {
         let text = format!("{} {} {} {}", a.name, a.summary, a.tags.join(" "), a.category).to_lowercase();
@@ -217,10 +252,12 @@ aria-label=\"Search apps\"></div><div class=bar>{chips}</div><div class=grid>{ca
         let body = format!(
             "<header><a href=\"../../\">← All apps</a></header><main><div class=top><img src=\"../../{icon}\" alt=\"\">\
 <div><h1>{name}</h1><p>{summary}</p><div class=badges>{badges}</div></div></div>{notice}{shots}{desc}\
-<p>Install it from your Hearth: <b>Store → {name}</b>.</p>{opts}<h2>Details</h2><dl>\
+<p>Install it from your Hearth: <b>Store → {name}</b>, or <a href=\"../../hearth/redirect/?type=install&amp;entry={eid}\">\
+<img src=\"../../hearth/badge.svg\" alt=\"Add to Hearth\" height=28 style=\"vertical-align:middle\"></a></p>{opts}<h2>Details</h2><dl>\
 <dt>Category</dt><dd>{cat}</dd><dt>Website</dt><dd><a href=\"{web}\">{web}</a></dd>\
 <dt>Source</dt><dd><a href=\"{src}\">{src}</a></dd><dt>Licence</dt><dd>{lic}</dd>{ports}</dl></main>",
             icon = esc(&a.icon),
+            eid = esc(&e.id),
             name = esc(&e.name),
             summary = esc(&e.summary),
             badges = badge_html(a),
