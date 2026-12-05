@@ -138,6 +138,9 @@ pub enum Command {
     /// The web UI: setup code, HTTPS certificates, user accounts.
     #[command(subcommand)]
     Web(WebCmd),
+    /// Notifications: the Telegram bot channel (status, test message, setup).
+    #[command(subcommand)]
+    Notify(NotifyCmd),
     /// Run the Hearth daemon (used by the systemd unit).
     #[command(hide = true)]
     Daemon(DaemonArgs),
@@ -523,6 +526,51 @@ pub enum TokenCmd {
     List,
     /// Revoke a token by id.
     Revoke { id: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum NotifyCmd {
+    /// Show the channel: bot, chat, last success and last error (the token is never shown).
+    Status,
+    /// Send a test message to the chat.
+    Test,
+    /// Save the Telegram bot token and/or chat. The token is read from stdin or a file, never an argument.
+    SetTelegram {
+        /// Read the token from this file.
+        #[arg(long, conflicts_with = "token_stdin")]
+        token_file: Option<PathBuf>,
+        /// Read the token from stdin (one line).
+        #[arg(long)]
+        token_stdin: bool,
+        /// The chat ID (a number). Leave out and use `find-chat` after sending the bot /start.
+        #[arg(long)]
+        chat_id: Option<String>,
+    },
+    /// List private chats that sent the bot a message (send it /start first); `--save` stores the only one.
+    FindChat {
+        #[arg(long)]
+        save: bool,
+    },
+    /// Forget the Telegram token and chat.
+    RemoveTelegram,
+    /// Which events are sent: list, switch on or off, send samples.
+    #[command(subcommand)]
+    Events(EventsCmd),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum EventsCmd {
+    /// List the events and whether each is on.
+    List,
+    /// Switch an event on.
+    Enable { id: String },
+    /// Switch an event off.
+    Disable { id: String },
+    /// Send sample messages for these events (through the real batching), to see what they look like.
+    Sample {
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]

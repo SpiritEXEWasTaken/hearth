@@ -7,6 +7,8 @@
 	import Modal from '#lib/components/Modal.svelte';
 	import Icon from '#lib/components/Icon.svelte';
 	import DomainCard from '#lib/components/DomainCard.svelte';
+	import NotificationsCard from '#lib/components/NotificationsCard.svelte';
+	import EventsCard from '#lib/components/EventsCard.svelte';
 	import DefaultsCard from './DefaultsCard.svelte';
 
 	// ----- my account -----
@@ -283,6 +285,13 @@
 	</section>
 
 	{#if session.isAdmin}
+		<section class="card stack" id="notifications">
+			<h2><Icon name="bell" size={18} /> Notifications</h2>
+			<NotificationsCard />
+			<hr />
+			<EventsCard />
+		</section>
+
 		<section class="card stack" id="tokens">
 			<div class="row">
 				<h2><Icon name="key" size={18} /> API tokens</h2>
