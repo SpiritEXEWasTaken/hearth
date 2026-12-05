@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Runs the web UI end-to-end tests against a throwaway Hearth (helper + daemon, unprivileged,
-# with the runner's Docker). Usage: ci/e2e.sh path/to/hearth
+# with the runner's Docker). Usage: ci/e2e.sh path/to/hearth [playwright args, e.g. --project=desktop notify]
 set -euo pipefail
 BIN=$(realpath "$1")
+shift
 T=$(mktemp -d)
 mkdir -p "$T/lib" "$T/backups" "$T/state"
 cleanup() {
-    kill "${DP:-}" "${HP:-}" "${SP:-}" 2>/dev/null || true
+    kill "${DP:-}" "${HP:-}" "${SP:-}" "${TP:-}" 2>/dev/null || true
     docker rm -f e2e-pebble e2e-challtestsrv >/dev/null 2>&1 || true
     for p in whoami whoami-2 helper ticker easytest models; do docker compose -p "$p" down -v >/dev/null 2>&1 || true; done
     echo "--- daemon log"; tail -50 "$T/daemon.log" || true
@@ -29,6 +30,10 @@ python3 -m http.server 18765 --bind 127.0.0.1 -d "$(dirname "$0")/store-fixture/
 SP=$!
 export HEARTH_STORE_URL=http://127.0.0.1:18765/
 export HEARTH_STORE_PUBKEY=RWQQK7PgQ9Jp/fMFkHovT+/O5InGXDZ7Msod1SH2y7kBjaiR+3FEHD7y
+# A fake Telegram Bot API for the notification tests (never the real Telegram).
+python3 "$(dirname "$0")/fake-telegram.py" 18766 > "$T/telegram.log" 2>&1 &
+TP=$!
+export HEARTH_TELEGRAM_API=http://127.0.0.1:18766
 "$BIN" helper --helper-socket "$T/helper.sock" --daemon-user "$(id -un)" --lib-dir "$T/lib" --backups-dir "$T/backups" > "$T/helper.log" 2>&1 &
 HP=$!
 sleep 1
@@ -38,4 +43,4 @@ for _ in $(seq 30); do [ -S "$T/h.sock" ] && break; sleep 0.5; done
 export HEARTH_SETUP_CODE
 HEARTH_SETUP_CODE=$("$BIN" --socket "$T/h.sock" web setup-code --json | python3 -c 'import json,sys;print(json.load(sys.stdin)["data"]["code"])')
 export HEARTH_E2E_URL=https://127.0.0.1:9443
-cd ui && npx playwright test
+cd ui && npx playwright test "$@"

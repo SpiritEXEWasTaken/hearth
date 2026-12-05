@@ -14,6 +14,7 @@ mod helper_client;
 mod jobs;
 mod kinds;
 mod migrate;
+mod notify;
 mod proxy;
 mod rename;
 mod setup;

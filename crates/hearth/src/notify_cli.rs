@@ -1,0 +1,166 @@
+//! `hearth notify …`: the Telegram channel. The bot token comes from stdin or a file, never an argument
+//! (arguments show up in `ps` and shell history).
+
+use crate::cli::{GlobalArgs as Global, NotifyCmd};
+use crate::client::Client;
+use hearth_core::output::Envelope;
+use hearth_core::{Error, ExitCode};
+use serde_json::{Value, json};
+use std::io::Read;
+
+fn out(json: bool, v: &Value, human: impl FnOnce(&Value)) {
+    if json {
+        crate::print_json(&Envelope::success(v));
+    } else {
+        human(v);
+    }
+}
+
+fn read_token(file: Option<&std::path::Path>, stdin: bool) -> Result<Option<String>, Error> {
+    let text = match (file, stdin) {
+        (Some(f), _) => std::fs::read_to_string(f).map_err(|e| Error::Usage(format!("{}: {e}", f.display())))?,
+        (None, true) => {
+            let mut s = String::new();
+            std::io::stdin()
+                .take(4096)
+                .read_to_string(&mut s)
+                .map_err(|e| Error::Other(e.to_string()))?;
+            s
+        }
+        (None, false) => return Ok(None),
+    };
+    let token = text.lines().next().unwrap_or("").trim().to_string();
+    if token.is_empty() {
+        return Err(Error::Usage("the token is empty".into()));
+    }
+    Ok(Some(token))
+}
+
+fn ago(ts: i64) -> String {
+    let secs = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(ts)
+        - ts)
+        .max(0);
+    match secs {
+        0..=89 => "just now".into(),
+        90..=5399 => format!("{} min ago", secs / 60),
+        5400..=129_599 => format!("{} h ago", secs / 3600),
+        _ => format!("{} days ago", secs / 86_400),
+    }
+}
+
+fn print_status(v: &Value) {
+    let t = &v["telegram"];
+    if t["configured"].as_bool() != Some(true) {
+        println!("Telegram: not set up. Create a bot with @BotFather, then:");
+        println!("  hearth notify set-telegram --token-stdin    (paste the token)");
+        println!("  send the bot /start, then: hearth notify find-chat --save");
+        return;
+    }
+    let bot = t["bot_username"].as_str().map(|b| format!("@{b}")).unwrap_or("(bot)".into());
+    println!("Telegram: bot {bot}");
+    match t["chat_id"].as_str() {
+        Some(c) => println!("  chat: {c}"),
+        None => println!("  chat: not set (send the bot /start, then `hearth notify find-chat --save`)"),
+    }
+    match t["last_ok_at"].as_i64() {
+        Some(ts) => println!("  last message sent: {}", ago(ts)),
+        None => println!("  last message sent: never"),
+    }
+    if let Some(e) = t["last_error"].as_str() {
+        let when = t["last_error_at"].as_i64().map(ago).unwrap_or_default();
+        println!("  last error: {e} ({when})");
+    }
+}
+
+pub async fn run(cmd: &NotifyCmd, g: &Global) -> Result<ExitCode, Error> {
+    let c = Client::new(&g.socket);
+    let json = g.json;
+    match cmd {
+        NotifyCmd::Status => {
+            let v: Value = c.get("/v1/notify").await?;
+            out(json, &v, print_status);
+        }
+        NotifyCmd::Test => {
+            if g.dry_run {
+                out(json, &json!({"would_send_test": true}), |_| {
+                    println!("Would send a test message to the Telegram chat.")
+                });
+                return Ok(ExitCode::Ok);
+            }
+            let v: Value = c.post("/v1/notify/test", None).await?;
+            out(json, &v, |_| println!("Test message sent. Check Telegram."));
+        }
+        NotifyCmd::SetTelegram {
+            token_file,
+            token_stdin,
+            chat_id,
+        } => {
+            if g.dry_run {
+                out(
+                    json,
+                    &json!({"would_set_token": token_file.is_some() || *token_stdin, "would_set_chat": chat_id.is_some()}),
+                    |_| println!("Would save the Telegram settings (nothing is sent or changed)."),
+                );
+                return Ok(ExitCode::Ok);
+            }
+            let token = read_token(token_file.as_deref(), *token_stdin)?;
+            if token.is_none() && chat_id.is_none() {
+                return Err(Error::Usage(
+                    "give --token-stdin or --token-file (and/or --chat-id)".into(),
+                ));
+            }
+            let v: Value = c
+                .call_put("/v1/notify/telegram", json!({"token": token, "chat_id": chat_id}))
+                .await?;
+            out(json, &v, print_status);
+        }
+        NotifyCmd::FindChat { save } => {
+            if g.dry_run {
+                out(json, &json!({"would_look_for_chats": true}), |_| {
+                    println!("Would ask Telegram which private chats wrote to the bot.")
+                });
+                return Ok(ExitCode::Ok);
+            }
+            let v: Value = c.post("/v1/notify/telegram/find-chat", None).await?;
+            let chats = v["chats"].as_array().cloned().unwrap_or_default();
+            let saved = if *save && chats.len() == 1 {
+                let id = chats[0]["id"].as_str().unwrap_or_default();
+                let _: Value = c.call_put("/v1/notify/telegram", json!({ "chat_id": id })).await?;
+                true
+            } else {
+                false
+            };
+            let v = json!({ "chats": chats, "saved": saved });
+            out(json, &v, |v| {
+                let list = v["chats"].as_array().cloned().unwrap_or_default();
+                if list.is_empty() {
+                    println!("No chat found. Open your bot in Telegram, press Start (or send /start), and try again.");
+                }
+                for ch in &list {
+                    println!("{}  {}", ch["id"].as_str().unwrap_or(""), ch["name"].as_str().unwrap_or(""));
+                }
+                if v["saved"].as_bool() == Some(true) {
+                    println!("Saved. Try `hearth notify test`.");
+                } else if list.len() > 1 {
+                    println!("More than one chat: pick one with `hearth notify set-telegram --chat-id ID`.");
+                } else if list.len() == 1 {
+                    println!("Save it with `hearth notify find-chat --save`.");
+                }
+            });
+        }
+        NotifyCmd::RemoveTelegram => {
+            if g.dry_run {
+                out(json, &json!({"would_remove": true}), |_| {
+                    println!("Would forget the Telegram token and chat.")
+                });
+                return Ok(ExitCode::Ok);
+            }
+            let v: Value = c.delete("/v1/notify/telegram").await?;
+            out(json, &v, |_| println!("Telegram token and chat forgotten."));
+        }
+    }
+    Ok(ExitCode::Ok)
+}

@@ -10,6 +10,7 @@ mod helper;
 mod helper_apps;
 mod helper_tls;
 mod helper_units;
+mod notify_cli;
 mod render;
 mod store_cli;
 mod system_cli;
@@ -147,6 +148,7 @@ async fn run(cli: &Cli) -> Result<ExitCode, Error> {
             }
         }
         Command::Web(cmd) => return web_cli::run(cmd, g).await,
+        Command::Notify(cmd) => return notify_cli::run(cmd, g).await,
         Command::Daemon(a) => {
             init_logging();
             let cfg = daemon::DaemonConfig {
