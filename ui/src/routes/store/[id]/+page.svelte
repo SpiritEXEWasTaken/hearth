@@ -91,7 +91,20 @@
 			https = v.plan.https;
 			addons = v.plan.addons.filter((a) => a.selected).map((a) => a.entry);
 			username = v.plan.setup?.account?.username ?? '';
-			if (parent) replan();
+			// From an "Add to Hearth" link: preselect add-ons and options that exist (nothing installs yet).
+			const q = page.url.searchParams;
+			const want = (q.get('addons') ?? '').split(',');
+			const linked = v.plan.addons.filter((a) => want.includes(a.entry)).map((a) => a.entry);
+			if (linked.length) addons = [...new Set([...addons, ...linked])];
+			let fromLink = linked.length > 0;
+			for (const o of v.plan.options) {
+				const c = q.get(`opt.${o.id}`);
+				if (c !== null && c !== answers[o.id] && !o.unavailable[c]) {
+					answers[o.id] = c;
+					fromLink = true;
+				}
+			}
+			if (parent || fromLink) replan();
 			error = '';
 		} catch (e) {
 			error = errorText(e);

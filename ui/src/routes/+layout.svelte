@@ -31,7 +31,7 @@
 			} catch {
 				session.set(null);
 				if (!isPublic || page.url.pathname === '/setup') {
-					const next = page.url.pathname === '/' || isPublic ? '' : `?next=${encodeURIComponent(page.url.pathname)}`;
+					const next = page.url.pathname === '/' || isPublic ? '' : `?next=${encodeURIComponent(page.url.pathname + page.url.search)}`;
 					await goto(`/login${next}`, { replace: true });
 				}
 			}
