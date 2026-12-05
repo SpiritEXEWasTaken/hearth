@@ -1,7 +1,7 @@
 # Notifications
 
-Hearth can message you on Telegram: the channel (token, chat, test message) and the events below.
-Quiet hours, the weekly digest and the generic webhook come in later batches.
+Hearth can message you on Telegram: the channel (token, chat, test message), the events below, quiet hours and
+a weekly digest. The generic webhook comes in a later batch.
 
 ## Set it up
 
@@ -48,6 +48,45 @@ Not there yet: "Hearth or the store has an update" (Hearth has nothing that chec
 - A message links to the right Hearth page when your own domain is set up.
 - Error texts from jobs are cut to one line of at most 160 characters.
 
+## Quiet hours (Settings → Notifications → Quiet hours)
+
+Off by default. Pick a start and an end time in the **server's** time zone (shown next to the fields); a window
+may cross midnight (22:00 to 07:00). The check compares the server's wall clock, so a daylight-saving change
+only makes that night an hour shorter or longer.
+
+- **Urgent** events always go through: `update_failed`, `app_unhealthy`, `backup_failed`, `disk_full`.
+  "Also make urgent messages silent" sends them with Telegram's `disable_notification` (no sound), default off.
+- Everything else (updates waiting, update applied, reboot needed, certificate, **and every recovery message**)
+  is held and sent together as one **"While you were away"** message when quiet hours end. Urgent messages
+  that arrive just after are sent on their own, not mixed into it.
+- Held messages are kept in `notify/held.json`, so a daemon restart doesn't lose them (at most 200, oldest
+  dropped first). The 20-an-hour cap still applies.
+- A problem that appeared and went away **while a message about it was still held** is not announced twice:
+  the held message is cancelled, and when the event has a recovery message the morning message has one line,
+  "Certificate for X had a problem and recovered". When it has none (a cleared reboot or updates list), nothing is said.
+  Urgent problems are never held, so they keep their usual two messages (problem, recovery; the recovery waits for the morning).
+
+```sh
+hearth notify quiet-hours                                  # show
+hearth notify quiet-hours --on --from 22:00 --to 07:00 [--silent-urgent | --loud-urgent]
+hearth notify quiet-hours --off
+```
+
+## Weekly digest (off by default)
+
+One message a week: updates waiting (apps and system), used and free space per disk, the last backup result
+of each app, whether a reboot is pending, and the failures of the past 7 days. It is built only from data Hearth
+already has (the job log, the app list, host stats, system state). Default: Sunday 09:00 server time, at most
+one per scheduled moment, never for a moment before you switched it on, and skipped if the daemon was down
+for more than a day past it. It is its own message (never merged), and held for quiet hours like any
+non-urgent message. **Send one now** ignores quiet hours.
+
+```sh
+hearth notify digest                                       # show, with the next time
+hearth notify digest --on --day sun --time 09:00
+hearth notify digest --now                                 # send one now
+```
+
 ## What is stored, and what is not
 
 - The token lives in `<state dir>/notify/telegram.json` (mode 0600), like the DuckDNS token. It is not in
@@ -68,10 +107,19 @@ channel only returns an error to its caller; it never blocks updates or the daem
 `GET /v1/notify`, `PUT /v1/notify/telegram` (`token`, `chat_id`), `DELETE /v1/notify/telegram`,
 `POST /v1/notify/telegram/find-chat`, `POST /v1/notify/test`, `GET /v1/notify/events`,
 `PUT /v1/notify/events/{id}` (`enabled`), `POST /v1/notify/events/sample` (`ids`: queues samples through the
-real batching, ignoring the on/off switches).
+real batching, ignoring the on/off switches), `GET /v1/notify/schedule` (quiet hours and digest state, the server's clock and
+whether quiet hours are active now), `PUT /v1/notify/quiet-hours` (`enabled`, `from`, `to`, `silent_urgent`),
+`PUT /v1/notify/digest` (`enabled`, `day`, `time`), `POST /v1/notify/digest/send`.
 
 ## Tests
 
-The end-to-end tests use a fake Telegram server (`ci/fake-telegram.py`, selected with the test-only
+Settings are in `notify/schedule.json`. The end-to-end tests use a fake Telegram server (`ci/fake-telegram.py`, selected with the test-only
 `HEARTH_TELEGRAM_API` variable; `HEARTH_NOTIFY_FLUSH_SECS` shortens the 15 s batching window); the real
 Telegram is never contacted.
+
+Test-only variables (never set in production): `HEARTH_NOTIFY_FAKE_NOW` (unix seconds; fixes the clock quiet hours and the
+digest use), `HEARTH_NOTIFY_MONITOR_SECS` (monitor interval, default 60) and `HEARTH_NOTIFY_FAKE_FILE` (a JSON file
+that, with `"on": true`, replaces what the monitor sees: `apps` {id: reason}, `disks` {mount: percent},
+`reboot`, `certs` {name: days left}, `update_apps` [titles], `update_system` count; it is re-read every round).
+`ci/e2e.sh` sets them, and `13-notify-quiet.spec.ts` uses them to trigger every monitor event end to end.
+The retry logic (backoff, Telegram's `retry_after`, no retry for a refused chat) has Rust tests against a small fake server.

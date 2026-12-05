@@ -202,6 +202,17 @@ pub enum Desired {
     Stopped,
 }
 
+/// One line of the job log.
+#[derive(Debug, Clone)]
+pub struct JobRow {
+    pub kind: String,
+    pub app: String,
+    /// `succeeded`, `failed`, `rolled_back`, `rollback_failed` or `running`.
+    pub status: String,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+}
+
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -596,6 +607,23 @@ impl Db {
             [],
         )?;
         Ok(())
+    }
+
+    /// The job log, newest first (at most 1000 are kept), for the weekly digest.
+    pub fn job_rows(&self) -> rusqlite::Result<Vec<JobRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT kind, app, status, started_at, finished_at FROM jobs ORDER BY started_at DESC LIMIT 1000",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(JobRow {
+                kind: r.get(0)?,
+                app: r.get(1)?,
+                status: r.get(2)?,
+                started_at: r.get(3)?,
+                finished_at: r.get(4)?,
+            })
+        })?;
+        rows.collect()
     }
 
     // ----- desired state -----

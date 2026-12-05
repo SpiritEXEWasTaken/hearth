@@ -34,6 +34,10 @@ export HEARTH_STORE_PUBKEY=RWQQK7PgQ9Jp/fMFkHovT+/O5InGXDZ7Msod1SH2y7kBjaiR+3FEH
 python3 "$(dirname "$0")/fake-telegram.py" 18766 > "$T/telegram.log" 2>&1 &
 TP=$!
 export HEARTH_TELEGRAM_API=http://127.0.0.1:18766 HEARTH_NOTIFY_FLUSH_SECS=2
+# Quiet hours and the weekly digest: a fixed clock (Sunday 2026-12-06 12:00 UTC), and a test-only file that
+# replaces what the monitor sees (apps, disks, reboot, certificates, updates), checked every 2 s.
+export HEARTH_NOTIFY_FAKE_NOW=1796558400 HEARTH_NOTIFY_MONITOR_SECS=2
+export HEARTH_NOTIFY_FAKE_FILE="$T/notify-fake.json" HEARTH_E2E_NOTIFY_FAKE="$T/notify-fake.json"
 "$BIN" helper --helper-socket "$T/helper.sock" --daemon-user "$(id -un)" --lib-dir "$T/lib" --backups-dir "$T/backups" > "$T/helper.log" 2>&1 &
 HP=$!
 sleep 1

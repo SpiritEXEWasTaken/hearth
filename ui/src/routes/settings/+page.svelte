@@ -9,6 +9,7 @@
 	import DomainCard from '#lib/components/DomainCard.svelte';
 	import NotificationsCard from '#lib/components/NotificationsCard.svelte';
 	import EventsCard from '#lib/components/EventsCard.svelte';
+	import QuietCard from '#lib/components/QuietCard.svelte';
 	import DefaultsCard from './DefaultsCard.svelte';
 
 	// ----- my account -----
@@ -290,6 +291,8 @@
 			<NotificationsCard />
 			<hr />
 			<EventsCard />
+			<hr />
+			<QuietCard />
 		</section>
 
 		<section class="card stack" id="tokens">

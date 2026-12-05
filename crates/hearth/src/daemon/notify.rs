@@ -175,6 +175,11 @@ struct CallError {
 
 /// Calls a Bot API method. Error texts never contain the token or the request URL.
 async fn call(token: &str, method: &str, body: Value) -> Result<Value, CallError> {
+    call_at(&api_base(), token, method, body).await
+}
+
+/// [`call`] against another server (the retry tests use their own).
+async fn call_at(base: &str, token: &str, method: &str, body: Value) -> Result<Value, CallError> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .user_agent(concat!("hearth/", env!("CARGO_PKG_VERSION")))
@@ -184,7 +189,7 @@ async fn call(token: &str, method: &str, body: Value) -> Result<Value, CallError
             retry: false,
             retry_after: None,
         })?;
-    let url = format!("{}/bot{token}/{method}", api_base());
+    let url = format!("{base}/bot{token}/{method}");
     let resp = client.post(url).json(&body).send().await.map_err(|e| {
         // `without_url` keeps the token (part of the URL) out of the message.
         let e = e.without_url();
@@ -234,7 +239,8 @@ fn scrub(text: &str, token: &str) -> String {
 
 // ----- messages -----
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Level {
     Ok,
     Failed,
@@ -253,7 +259,7 @@ impl Level {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
     pub level: Level,
     pub title: String,
@@ -344,38 +350,64 @@ async fn send_with(state: &State, msg: &Message, attempts: usize, delays: &[Dura
             .clone()
             .ok_or("no chat is set yet (use \"Find my chat\")")?;
         let text = render(msg, &cfg.token);
-        let mut last = String::new();
-        for i in 0..attempts.max(1) {
-            let body = json!({
-                "chat_id": chat,
-                "text": text,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": true,
-                "disable_notification": msg.silent,
-            });
-            match call(&cfg.token, "sendMessage", body).await {
-                Ok(_) => return Ok(()),
-                Err(e) => {
-                    last = e.text.clone();
-                    // Show the problem in Settings now, not after the last retry.
-                    record(state, &Err(last.clone()));
-                    if !e.retry || i + 1 >= attempts {
-                        break;
-                    }
-                    let wait = e
-                        .retry_after
-                        .map(|s| Duration::from_secs(s.min(30)))
-                        .or_else(|| delays.get(i).copied())
-                        .unwrap_or(Duration::from_secs(30));
-                    tokio::time::sleep(wait).await;
-                }
-            }
-        }
-        Err(last)
+        // Show the problem in Settings now, not after the last retry.
+        deliver(
+            &api_base(),
+            &cfg.token,
+            &chat,
+            &text,
+            msg.silent,
+            attempts,
+            delays,
+            |e| record(state, &Err(e.to_string())),
+        )
+        .await
     }
     .await;
     record(state, &result);
     result
+}
+
+/// The retry loop: `delays[i]` before try i+1, or what Telegram's `retry_after` asks (at most 30 s).
+/// `on_error` hears about every failed try.
+#[allow(clippy::too_many_arguments)]
+async fn deliver(
+    base: &str,
+    token: &str,
+    chat: &str,
+    text: &str,
+    silent: bool,
+    attempts: usize,
+    delays: &[Duration],
+    mut on_error: impl FnMut(&str),
+) -> Result<(), String> {
+    let mut last = String::new();
+    for i in 0..attempts.max(1) {
+        let body = json!({
+            "chat_id": chat,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": true,
+            "disable_notification": silent,
+        });
+        match call_at(base, token, "sendMessage", body).await {
+            Ok(_) => return Ok(()),
+            Err(e) => {
+                last = e.text.clone();
+                on_error(&last);
+                if !e.retry || i + 1 >= attempts {
+                    break;
+                }
+                let wait = e
+                    .retry_after
+                    .map(|s| Duration::from_secs(s.min(30)))
+                    .or_else(|| delays.get(i).copied())
+                    .unwrap_or(Duration::from_secs(30));
+                tokio::time::sleep(wait).await;
+            }
+        }
+    }
+    Err(last)
 }
 
 /// Delivers a message in the background-friendly way: 3 tries, 5 s then 30 s apart.
@@ -636,5 +668,112 @@ mod tests {
             }
         );
         assert_eq!(chats[1].id, "42");
+    }
+
+    /// A tiny Bot API that answers each request with the next canned (status, body), and counts them.
+    async fn canned_server(
+        answers: Vec<(u16, &'static str)>,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let h = hits.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let n = h.fetch_add(1, Ordering::SeqCst);
+                let (status, body) = answers
+                    .get(n)
+                    .copied()
+                    .unwrap_or((200, r#"{"ok":true,"result":{}}"#));
+                let mut buf = vec![0u8; 8192];
+                let _ = sock.read(&mut buf).await;
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(reply.as_bytes()).await;
+            }
+        });
+        (base, hits)
+    }
+
+    #[tokio::test]
+    async fn telegram_retry_after_is_honoured_before_the_next_try() {
+        let (base, hits) = canned_server(vec![(
+            429,
+            r#"{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":1}}"#,
+        )])
+        .await;
+        let started = std::time::Instant::now();
+        // The configured delay is long: only Telegram's "retry after 1 s" can explain a quick second try.
+        let r = deliver(
+            &base,
+            TOKEN,
+            "42",
+            "hi",
+            false,
+            3,
+            &[Duration::from_secs(20)],
+            |_| {},
+        )
+        .await;
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_millis(950) && took < Duration::from_secs(10),
+            "{took:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn server_errors_use_the_growing_delays_and_stop_after_the_last_try() {
+        let five = (500, r#"{"ok":false,"description":"boom"}"#);
+        let (base, hits) = canned_server(vec![five, five, five, five]).await;
+        let mut errors = 0;
+        let started = std::time::Instant::now();
+        let r = deliver(
+            &base,
+            TOKEN,
+            "42",
+            "hi",
+            false,
+            3,
+            &[Duration::from_millis(200), Duration::from_millis(400)],
+            |_| errors += 1,
+        )
+        .await;
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "exactly 3 tries"
+        );
+        assert_eq!(errors, 3);
+        assert!(started.elapsed() >= Duration::from_millis(600));
+        assert!(!r.expect_err("fails").contains("AAH-"));
+    }
+
+    #[tokio::test]
+    async fn a_refused_chat_is_not_retried() {
+        let (base, hits) =
+            canned_server(vec![(403, r#"{"ok":false,"description":"blocked by the user"}"#)]).await;
+        let r = deliver(
+            &base,
+            TOKEN,
+            "42",
+            "hi",
+            false,
+            3,
+            &[Duration::from_millis(10)],
+            |_| {},
+        )
+        .await;
+        assert!(r.is_err());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }
