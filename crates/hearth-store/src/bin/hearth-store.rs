@@ -144,7 +144,10 @@ async fn run(cmd: Cmd) -> Result<(), ExitCode> {
             std::fs::create_dir_all(&out).map_err(io_fail)?;
             let hw = all_hardware();
             let mut n = 0;
-            for s in &sources {
+            for s in sources
+                .iter()
+                .filter(|s| s.entry.kind == hearth_store::model::EntryKind::Compose)
+            {
                 for (i, combo) in resolve::combinations(&s.entry).into_iter().enumerate() {
                     let r = resolve::resolve(&s.entry, &combo, &hw);
                     let text =
@@ -409,6 +412,9 @@ fn all_hardware() -> Hardware {
 fn entry_images(s: &Source) -> (Vec<String>, BTreeSet<String>) {
     let mut all: Vec<String> = Vec::new();
     let mut defaults = BTreeSet::new();
+    if s.entry.kind != hearth_store::model::EntryKind::Compose {
+        return (all, defaults);
+    }
     let none = Hardware::default();
     let default_r = resolve::resolve(&s.entry, &BTreeMap::new(), &none);
     if let Ok(t) = resolve::render_compose(&s.compose, &s.variants, &default_r.variants)

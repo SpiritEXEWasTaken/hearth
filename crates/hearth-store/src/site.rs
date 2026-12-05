@@ -29,7 +29,11 @@ pub fn size_text(mb: u64) -> String {
 /// Short badge texts, in the same words as Hearth's store page.
 pub fn badges(a: &IndexApp) -> Vec<(&'static str, String)> {
     let b = &a.badges;
-    let mut v = vec![("ram", format!("RAM {}", size_text(b.ram_mb)))];
+    let mut v = Vec::new();
+    if a.kind == crate::model::EntryKind::Native {
+        v.push(("native", "Installs a program".to_string()));
+    }
+    v.push(("ram", format!("RAM {}", size_text(b.ram_mb))));
     let dl = b
         .download_mb
         .get("amd64")

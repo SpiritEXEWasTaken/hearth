@@ -290,6 +290,14 @@ fn lint_one(s: &Source, p: &mut dyn FnMut(String)) {
         }
     }
 
+    if e.kind == crate::model::EntryKind::Native {
+        crate::lint_native::lint_native(s, p);
+        return;
+    }
+    if e.native.is_some() {
+        p("native: only for entries with kind: native".into());
+    }
+
     // Compose.
     let doc: Value = match serde_yaml_ng::from_str(&s.compose) {
         Ok(d) => d,
