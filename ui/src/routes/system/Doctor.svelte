@@ -6,7 +6,15 @@
 	import { bytes, ago } from '#lib/format.ts';
 	import Modal from '#lib/components/Modal.svelte';
 
-	type Check = { id: string; title: string; status: 'ok' | 'warn' | 'problem' | 'unknown'; summary: string; hint: string | null };
+	type CheckItem = { id: string; text: string };
+	type Check = {
+		id: string;
+		title: string;
+		status: 'ok' | 'warn' | 'problem' | 'unknown';
+		summary: string;
+		hint: string | null;
+		items?: CheckItem[];
+	};
 	type Item = { name: string; description: string; bytes: number };
 	type Schedule = {
 		enabled: boolean;
@@ -52,6 +60,21 @@
 		}
 	}
 	onMount(load);
+
+	async function markFixed(body: { ids?: string[]; all?: boolean }) {
+		error = '';
+		info = '';
+		busy = true;
+		try {
+			await post('/v1/doctor/fixed', body);
+			info = 'Marked as fixed.';
+		} catch (e) {
+			error = errorText(e);
+		} finally {
+			busy = false;
+			await load();
+		}
+	}
 
 	async function openPreview() {
 		error = '';
@@ -110,6 +133,25 @@
 						</div>
 						<div class="small">{c.summary}</div>
 						{#if c.hint}<div class="muted small">{c.hint}</div>{/if}
+						{#if c.items?.length}
+							<ul class="fails" data-testid="failure-items">
+								{#each c.items as it (it.id)}
+									<li data-item={it.id}>
+										<span class="small">{it.text}</span>
+										{#if session.isAdmin}
+											<button class="small" data-testid="mark-fixed" onclick={() => markFixed({ ids: [it.id] })} disabled={busy}>
+												Mark as fixed
+											</button>
+										{/if}
+									</li>
+								{/each}
+							</ul>
+							{#if session.isAdmin && c.items.length > 1}
+								<button class="small" data-testid="mark-all-fixed" onclick={() => markFixed({ all: true })} disabled={busy}>
+									Mark all as fixed
+								</button>
+							{/if}
+						{/if}
 					</li>
 				{/each}
 			</ul>
@@ -218,6 +260,20 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.8rem;
+	}
+	.fails {
+		list-style: none;
+		margin: 0.4rem 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+	}
+	.fails li {
+		display: flex;
+		align-items: center;
+		gap: 0.6rem;
+		flex-wrap: wrap;
 	}
 	.items {
 		max-height: 18rem;

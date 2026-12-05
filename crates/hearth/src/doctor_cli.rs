@@ -33,6 +33,13 @@ fn print_report(v: &Value) {
         if let Some(h) = c["hint"].as_str() {
             println!("         {h}");
         }
+        for i in c["items"].as_array().into_iter().flatten() {
+            println!(
+                "           - {} (id {})",
+                i["text"].as_str().unwrap_or(""),
+                i["id"].as_str().unwrap_or("")
+            );
+        }
     }
     let n = v["cleanup"]["items"].as_array().map(Vec::len).unwrap_or(0);
     if n == 0 {
@@ -82,6 +89,30 @@ pub async fn run(cmd: Option<&DoctorCmd>, g: &Global) -> Result<ExitCode, Error>
         None => {
             let v: Value = c.get("/v1/doctor").await?;
             out(json, &v, print_report);
+        }
+        Some(DoctorCmd::Fixed { ids, all }) => {
+            if ids.is_empty() && !*all {
+                return Err(Error::Usage("give job ids (see `hearth doctor`) or --all".into()));
+            }
+            if g.dry_run {
+                out(json, &json!({ "would_mark": ids, "all": all }), |_| {
+                    println!(
+                        "Would mark as fixed: {}",
+                        if *all {
+                            "every failure showing".to_string()
+                        } else {
+                            ids.join(", ")
+                        }
+                    )
+                });
+                return Ok(ExitCode::Ok);
+            }
+            let v: Value = c
+                .post("/v1/doctor/fixed", Some(json!({ "ids": ids, "all": all })))
+                .await?;
+            out(json, &v, |v| {
+                println!("Marked {} failure(s) as fixed.", v["marked"])
+            });
         }
         Some(DoctorCmd::Cleanup { unused }) => {
             let preview: Value = c

@@ -156,6 +156,14 @@ pub enum Command {
 
 #[derive(Debug, Subcommand)]
 pub enum DoctorCmd {
+    /// Mark failed jobs as fixed (when you fixed them another way), so they stop showing as problems.
+    Fixed {
+        /// Job ids (the report shows them).
+        ids: Vec<String>,
+        /// Every failure that is showing.
+        #[arg(long, conflicts_with = "ids")]
+        all: bool,
+    },
     /// Remove old rollback images and unused images (shows what goes first; --dry-run only shows).
     Cleanup {
         /// Also remove tagged images that no app uses.

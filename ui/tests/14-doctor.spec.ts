@@ -81,6 +81,30 @@ test('a cleanup job records its result', async ({ page }) => {
 	expect(job.result.freed_bytes).toBe(s.last_run.freed_bytes);
 });
 
+test('a failure can be marked as fixed, one at a time', async ({ page }) => {
+	await login(page);
+	// A real failed job: installing a name that is taken.
+	const start = await apiAs(page, 'POST', '/v1/apps', { app: 'whoami', compose: 'services: {}', sets: {}, start: false });
+	expect(start.ok).toBe(true);
+	const job = await waitJob(page.request, start.data.job);
+	expect(job.status).toBe('failed');
+
+	await page.goto('/system?tab=doctor');
+	const failures = page.locator('[data-check="failures"]');
+	await expect(failures).toHaveAttribute('data-status', /warn|problem/);
+	const row = failures.locator(`[data-item="${job.id}"]`);
+	await expect(row).toContainText('install of whoami failed');
+	await row.getByTestId('mark-fixed').click();
+	await expect(page.getByRole('status')).toContainText('Marked as fixed');
+	await expect(failures.locator(`[data-item="${job.id}"]`)).toHaveCount(0);
+	await expect(failures).toHaveAttribute('data-status', 'ok');
+	// It stays fixed after a reload, and a stranger's id is refused.
+	await page.reload();
+	await expect(page.locator('[data-check="failures"]')).toHaveAttribute('data-status', 'ok');
+	const bad = await apiAs(page, 'POST', '/v1/doctor/fixed', { ids: ['nope'] });
+	expect(bad.ok).toBe(false);
+});
+
 test('the weekly cleanup is off by default and can be set up', async ({ page }) => {
 	await login(page);
 	const s = (await apiAs(page, 'GET', '/v1/doctor/schedule')).data;

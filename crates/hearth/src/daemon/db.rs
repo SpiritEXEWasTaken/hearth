@@ -205,6 +205,7 @@ pub enum Desired {
 /// One line of the job log.
 #[derive(Debug, Clone)]
 pub struct JobRow {
+    pub id: String,
     pub kind: String,
     pub app: String,
     /// `succeeded`, `failed`, `rolled_back`, `rollback_failed` or `running`.
@@ -612,7 +613,7 @@ impl Db {
     /// The job log, newest first (at most 1000 are kept), for the weekly digest.
     pub fn job_rows(&self) -> rusqlite::Result<Vec<JobRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT kind, app, status, started_at, finished_at FROM jobs ORDER BY started_at DESC LIMIT 1000",
+            "SELECT kind, app, status, started_at, finished_at, id FROM jobs ORDER BY started_at DESC LIMIT 1000",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(JobRow {
@@ -621,6 +622,7 @@ impl Db {
                 status: r.get(2)?,
                 started_at: r.get(3)?,
                 finished_at: r.get(4)?,
+                id: r.get(5)?,
             })
         })?;
         rows.collect()
