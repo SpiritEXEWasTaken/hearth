@@ -8,7 +8,7 @@
 |---|---|
 | Disk, one per file system | 85–89% used is "worth a look", 90% or more is a problem (the same lines as the "disk nearly full" notification). When Docker could give space back, the hint says how much. |
 | Reboot | System updates need a reboot (Hearth never reboots by itself). |
-| Recent failures | An update, backup or other job failed or was rolled back in the last 7 days. A failed backup, or a rollback that failed too, is a problem; the rest is "worth a look". |
+| Recent failures | An update, backup or other job failed or was rolled back in the last 7 days **and has not been fixed since**: a later successful job of the same app counts as the fix (a backup only heals by a later backup, so a good update never hides a failed backup). The weekly digest uses the same rule. A failed backup, or a rollback that failed too, is a problem; the rest is "worth a look". |
 | Clock | Network time (NTP) is switched off (problem) or on but not synchronised (worth a look), read from `org.freedesktop.timedate1`. A wrong clock breaks HTTPS certificates and backup dates. "Unknown" when the clock service doesn't answer. |
 
 `GET /v1/doctor` returns the same (read scope). The Telegram event `clock_unsynced` tells you once when the clock has

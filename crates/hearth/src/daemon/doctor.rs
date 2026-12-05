@@ -125,21 +125,49 @@ pub struct JobFact {
     pub started_at: i64,
 }
 
+impl JobFact {
+    pub fn from_row(r: &super::db::JobRow) -> JobFact {
+        JobFact {
+            kind: r.kind.clone(),
+            app: r.app.clone(),
+            status: r.status.clone(),
+            started_at: r.started_at,
+        }
+    }
+}
+
+/// Backups heal only by a later backup; everything that changes an app (install, apply, update, restart…)
+/// heals by a later success of any of those, because the app has been managed fine since.
+fn kind_class(kind: &str) -> &str {
+    if kind == "backup" { "backup" } else { "change" }
+}
+
+/// Failed jobs since `since` that nothing has fixed: no later successful job of the same app and kind class.
+pub fn unresolved_failures(jobs: &[JobFact], since: i64) -> Vec<&JobFact> {
+    jobs.iter()
+        .filter(|j| {
+            j.started_at >= since && matches!(j.status.as_str(), "failed" | "rolled_back" | "rollback_failed")
+        })
+        .filter(|j| {
+            !jobs.iter().any(|later| {
+                later.status == "succeeded"
+                    && later.app == j.app
+                    && later.started_at > j.started_at
+                    && kind_class(&later.kind) == kind_class(&j.kind)
+            })
+        })
+        .collect()
+}
+
 /// Failed updates, backups and the like in the last 7 days.
 pub fn failure_check(jobs: &[JobFact], now: i64) -> Check {
-    let week = now - 7 * 86_400;
-    let bad: Vec<&JobFact> = jobs
-        .iter()
-        .filter(|j| {
-            j.started_at >= week && matches!(j.status.as_str(), "failed" | "rolled_back" | "rollback_failed")
-        })
-        .collect();
+    let bad = unresolved_failures(jobs, now - 7 * 86_400);
     if bad.is_empty() {
         return check(
             "failures",
             "Recent failures",
             Status::Ok,
-            "No failed updates or backups this week.",
+            "No failed updates or backups this week that are still unfixed.",
             None,
         );
     }
@@ -539,13 +567,8 @@ async fn report(AxState(st): AxState<State>, p: Principal) -> ApiResult<Report> 
     let facts: Vec<JobFact> = st
         .with_db(|db| db.job_rows())
         .unwrap_or_default()
-        .into_iter()
-        .map(|r| JobFact {
-            kind: r.kind,
-            app: r.app,
-            status: r.status,
-            started_at: r.started_at,
-        })
+        .iter()
+        .map(JobFact::from_row)
         .collect();
     checks.push(failure_check(&facts, now));
     checks.push(clock_check(clock_state().await));
@@ -721,6 +744,53 @@ mod tests {
         assert_eq!(failure_check(&both, now).status, Status::Problem);
         let many: Vec<JobFact> = (0..6).map(|_| job("update", "failed", 1, now)).collect();
         assert!(failure_check(&many, now).summary.contains("and 2 more"));
+    }
+
+    #[test]
+    fn a_failure_is_fixed_by_a_later_success_of_the_same_app_and_kind_class() {
+        let now = 10_000_000;
+        let mk = |kind: &str, app: &str, status: &str, age: i64| JobFact {
+            kind: kind.into(),
+            app: app.into(),
+            status: status.into(),
+            started_at: now - age * 3_600,
+        };
+        // A failed install, then a successful update of the same app: fixed.
+        let jobs = [
+            mk("install", "ring", "failed", 50),
+            mk("update", "ring", "succeeded", 10),
+        ];
+        assert!(unresolved_failures(&jobs, now - 7 * 86_400).is_empty());
+        assert_eq!(failure_check(&jobs, now).status, Status::Ok);
+        // Another app's success doesn't help.
+        let other = [
+            mk("install", "ring", "failed", 50),
+            mk("update", "web", "succeeded", 10),
+        ];
+        assert_eq!(unresolved_failures(&other, now - 7 * 86_400).len(), 1);
+        // A success BEFORE the failure doesn't help.
+        let before = [
+            mk("update", "ring", "succeeded", 60),
+            mk("update", "ring", "failed", 50),
+        ];
+        assert_eq!(unresolved_failures(&before, now - 7 * 86_400).len(), 1);
+        // A failed backup is not fixed by a later update, only by a later backup.
+        let backup = [
+            mk("backup", "ring", "failed", 50),
+            mk("update", "ring", "succeeded", 10),
+        ];
+        assert_eq!(failure_check(&backup, now).status, Status::Problem);
+        let healed = [
+            mk("backup", "ring", "failed", 50),
+            mk("backup", "ring", "succeeded", 10),
+        ];
+        assert_eq!(failure_check(&healed, now).status, Status::Ok);
+        // A failure after the success stays.
+        let again = [
+            mk("update", "ring", "succeeded", 50),
+            mk("update", "ring", "failed", 10),
+        ];
+        assert_eq!(failure_check(&again, now).status, Status::Warn);
     }
 
     #[test]
