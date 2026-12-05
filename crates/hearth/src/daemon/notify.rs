@@ -30,7 +30,10 @@ fn ok<T: Serialize>(data: T) -> ApiResult<T> {
 pub fn routes() -> Router<State> {
     Router::new()
         .route("/v1/notify", get(show))
-        .route("/v1/notify/telegram", axum::routing::put(telegram_set).delete(telegram_remove))
+        .route(
+            "/v1/notify/telegram",
+            axum::routing::put(telegram_set).delete(telegram_remove),
+        )
         .route("/v1/notify/telegram/find-chat", post(find_chat))
         .route("/v1/notify/test", post(test))
 }
@@ -54,6 +57,11 @@ struct Health {
 
 fn dir(state: &State) -> PathBuf {
     state.state_dir.join("notify")
+}
+
+/// True when a bot token is saved (events are only queued then).
+pub fn is_configured(state_dir: &Path) -> bool {
+    state_dir.join("notify").join("telegram.json").exists()
 }
 
 fn load_config(state: &State) -> Option<TelegramConfig> {
@@ -122,7 +130,9 @@ pub fn valid_token(token: &str) -> Result<String, String> {
             && id.bytes().all(|b| b.is_ascii_digit())
             && secret.len() >= 30
             && secret.len() <= 80
-            && secret.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            && secret
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     });
     if ok {
         Ok(t.to_string())
@@ -224,9 +234,7 @@ fn scrub(text: &str, token: &str) -> String {
 
 // ----- messages -----
 
-/// Batch 1 only sends the `Info` test message; the event batches use the other levels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum Level {
     Ok,
     Failed,
@@ -245,6 +253,7 @@ impl Level {
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct Message {
     pub level: Level,
     pub title: String,
@@ -252,6 +261,8 @@ pub struct Message {
     pub lines: Vec<String>,
     /// Send without a sound or vibration (`disable_notification`).
     pub silent: bool,
+    /// A link to the Hearth page to open (only when a public address is set up).
+    pub link: Option<String>,
 }
 
 const TELEGRAM_LIMIT: usize = 4096;
@@ -290,12 +301,25 @@ fn hide_ips(text: &str) -> String {
 fn render(msg: &Message, token: &str) -> String {
     let clean = |s: &str| escape(&hide_ips(&scrub(s, token)));
     let head = format!("{} <b>{}</b>", msg.level.emoji(), clean(&msg.title));
-    let mut body = msg.lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+    let mut body = msg
+        .lines
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    // The link goes last and is never cut: only the plain text above it is shortened.
+    let tail = msg
+        .link
+        .as_deref()
+        .filter(|l| l.starts_with("https://") && !l.contains(['"', '<', '>', ' ']))
+        .map(|l| format!("\n<a href=\"{l}\">Open in Hearth</a>"))
+        .unwrap_or_default();
     loop {
         let text = if body.is_empty() {
-            head.clone()
+            format!("{head}{tail}")
         } else {
-            format!("{head}\n{}", clean(&body))
+            format!("{head}\n{}{tail}", clean(&body))
         };
         if text.chars().count() <= TELEGRAM_LIMIT {
             return text;
@@ -315,7 +339,10 @@ fn render(msg: &Message, token: &str) -> String {
 async fn send_with(state: &State, msg: &Message, attempts: usize, delays: &[Duration]) -> Result<(), String> {
     let result = async {
         let cfg = load_config(state).ok_or("Telegram isn't set up")?;
-        let chat = cfg.chat_id.clone().ok_or("no chat is set yet (use \"Find my chat\")")?;
+        let chat = cfg
+            .chat_id
+            .clone()
+            .ok_or("no chat is set yet (use \"Find my chat\")")?;
         let text = render(msg, &cfg.token);
         let mut last = String::new();
         for i in 0..attempts.max(1) {
@@ -330,6 +357,8 @@ async fn send_with(state: &State, msg: &Message, attempts: usize, delays: &[Dura
                 Ok(_) => return Ok(()),
                 Err(e) => {
                     last = e.text.clone();
+                    // Show the problem in Settings now, not after the last retry.
+                    record(state, &Err(last.clone()));
                     if !e.retry || i + 1 >= attempts {
                         break;
                     }
@@ -350,7 +379,6 @@ async fn send_with(state: &State, msg: &Message, attempts: usize, delays: &[Dura
 }
 
 /// Delivers a message in the background-friendly way: 3 tries, 5 s then 30 s apart.
-#[allow(dead_code)] // The event batches call this; batch 1 only has the test button.
 pub async fn send(state: &State, msg: &Message) -> Result<(), String> {
     send_with(state, msg, 3, &[Duration::from_secs(5), Duration::from_secs(30)]).await
 }
@@ -424,11 +452,16 @@ async fn telegram_set(
         .map_err(Error::Usage)?;
     let mut cfg = match (&new_token, &old) {
         (Some(t), _) => {
-            let me = call(t, "getMe", json!({})).await.map_err(|e| Error::Usage(e.text))?;
+            let me = call(t, "getMe", json!({}))
+                .await
+                .map_err(|e| Error::Usage(e.text))?;
             TelegramConfig {
                 token: t.clone(),
                 // Another bot: the old chat doesn't belong to it any more.
-                chat_id: old.as_ref().filter(|o| &o.token == t).and_then(|o| o.chat_id.clone()),
+                chat_id: old
+                    .as_ref()
+                    .filter(|o| &o.token == t)
+                    .and_then(|o| o.chat_id.clone()),
                 bot_username: me["username"].as_str().map(str::to_string),
             }
         }
@@ -503,6 +536,7 @@ async fn test(AxState(st): AxState<State>, p: Principal) -> ApiResult<Value> {
         title: format!("Hearth test from {}", st.hostname),
         lines: vec!["Notifications work. You can close this message.".into()],
         silent: false,
+        link: None,
     };
     // One try: the person is waiting at the button, and the error is shown in Settings.
     send_with(&st, &msg, 1, &[]).await.map_err(Error::Other)?;
@@ -545,6 +579,7 @@ mod tests {
                 "Open Updates & roll back.".into(),
             ],
             silent: false,
+            link: None,
         };
         let t = render(&m, TOKEN);
         assert!(t.starts_with("❌ <b>Update of &lt;Jellyfin&gt; failed</b>\n"));
@@ -556,7 +591,10 @@ mod tests {
 
     #[test]
     fn version_numbers_are_not_mistaken_for_addresses() {
-        assert_eq!(hide_ips("update 10.11.2 to 10.12.0.1"), "update 10.11.2 to (address hidden)");
+        assert_eq!(
+            hide_ips("update 10.11.2 to 10.12.0.1"),
+            "update 10.11.2 to (address hidden)"
+        );
         assert_eq!(hide_ips("1.2.3.4.5"), "1.2.3.4.5");
     }
 
@@ -567,12 +605,15 @@ mod tests {
             title: "Big".into(),
             lines: vec!["<&>".repeat(3000)],
             silent: false,
+            link: Some("https://home.duckdns.org/system".into()),
         };
         let t = render(&m, TOKEN);
         assert!(t.chars().count() <= TELEGRAM_LIMIT);
         assert!(t.starts_with("ℹ️ <b>Big</b>\n"));
+        assert!(t.ends_with("<a href=\"https://home.duckdns.org/system\">Open in Hearth</a>"));
         // No half-cut entity at the end.
-        let tail = t.trim_end_matches('…');
+        let cut = t.rfind("\n<a href").unwrap_or(t.len());
+        let tail = t[..cut].trim_end_matches('…');
         assert!(tail.ends_with(';') || !tail.contains('&') || tail.rfind('&') < tail.rfind(';'));
     }
 
@@ -587,7 +628,13 @@ mod tests {
         ]);
         let chats = private_chats(&updates);
         assert_eq!(chats.len(), 2);
-        assert_eq!(chats[0], Chat { id: "7".into(), name: "kim".into() });
+        assert_eq!(
+            chats[0],
+            Chat {
+                id: "7".into(),
+                name: "kim".into()
+            }
+        );
         assert_eq!(chats[1].id, "42");
     }
 }

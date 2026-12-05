@@ -1,7 +1,7 @@
 //! `hearth notify …`: the Telegram channel. The bot token comes from stdin or a file, never an argument
 //! (arguments show up in `ps` and shell history).
 
-use crate::cli::{GlobalArgs as Global, NotifyCmd};
+use crate::cli::{EventsCmd, GlobalArgs as Global, NotifyCmd};
 use crate::client::Client;
 use hearth_core::output::Envelope;
 use hearth_core::{Error, ExitCode};
@@ -18,7 +18,9 @@ fn out(json: bool, v: &Value, human: impl FnOnce(&Value)) {
 
 fn read_token(file: Option<&std::path::Path>, stdin: bool) -> Result<Option<String>, Error> {
     let text = match (file, stdin) {
-        (Some(f), _) => std::fs::read_to_string(f).map_err(|e| Error::Usage(format!("{}: {e}", f.display())))?,
+        (Some(f), _) => {
+            std::fs::read_to_string(f).map_err(|e| Error::Usage(format!("{}: {e}", f.display())))?
+        }
         (None, true) => {
             let mut s = String::new();
             std::io::stdin()
@@ -59,7 +61,10 @@ fn print_status(v: &Value) {
         println!("  send the bot /start, then: hearth notify find-chat --save");
         return;
     }
-    let bot = t["bot_username"].as_str().map(|b| format!("@{b}")).unwrap_or("(bot)".into());
+    let bot = t["bot_username"]
+        .as_str()
+        .map(|b| format!("@{b}"))
+        .unwrap_or("(bot)".into());
     println!("Telegram: bot {bot}");
     match t["chat_id"].as_str() {
         Some(c) => println!("  chat: {c}"),
@@ -128,7 +133,9 @@ pub async fn run(cmd: &NotifyCmd, g: &Global) -> Result<ExitCode, Error> {
             let chats = v["chats"].as_array().cloned().unwrap_or_default();
             let saved = if *save && chats.len() == 1 {
                 let id = chats[0]["id"].as_str().unwrap_or_default();
-                let _: Value = c.call_put("/v1/notify/telegram", json!({ "chat_id": id })).await?;
+                let _: Value = c
+                    .call_put("/v1/notify/telegram", json!({ "chat_id": id }))
+                    .await?;
                 true
             } else {
                 false
@@ -137,10 +144,16 @@ pub async fn run(cmd: &NotifyCmd, g: &Global) -> Result<ExitCode, Error> {
             out(json, &v, |v| {
                 let list = v["chats"].as_array().cloned().unwrap_or_default();
                 if list.is_empty() {
-                    println!("No chat found. Open your bot in Telegram, press Start (or send /start), and try again.");
+                    println!(
+                        "No chat found. Open your bot in Telegram, press Start (or send /start), and try again."
+                    );
                 }
                 for ch in &list {
-                    println!("{}  {}", ch["id"].as_str().unwrap_or(""), ch["name"].as_str().unwrap_or(""));
+                    println!(
+                        "{}  {}",
+                        ch["id"].as_str().unwrap_or(""),
+                        ch["name"].as_str().unwrap_or("")
+                    );
                 }
                 if v["saved"].as_bool() == Some(true) {
                     println!("Saved. Try `hearth notify test`.");
@@ -151,6 +164,7 @@ pub async fn run(cmd: &NotifyCmd, g: &Global) -> Result<ExitCode, Error> {
                 }
             });
         }
+        NotifyCmd::Events(cmd) => return events(cmd, &c, g).await,
         NotifyCmd::RemoveTelegram => {
             if g.dry_run {
                 out(json, &json!({"would_remove": true}), |_| {
@@ -160,6 +174,59 @@ pub async fn run(cmd: &NotifyCmd, g: &Global) -> Result<ExitCode, Error> {
             }
             let v: Value = c.delete("/v1/notify/telegram").await?;
             out(json, &v, |_| println!("Telegram token and chat forgotten."));
+        }
+    }
+    Ok(ExitCode::Ok)
+}
+
+fn print_events(v: &Value) {
+    for e in v.as_array().into_iter().flatten() {
+        let on = e["enabled"].as_bool() == Some(true);
+        println!(
+            "{:<18} {:<4} {}",
+            e["id"].as_str().unwrap_or(""),
+            if on { "on" } else { "off" },
+            e["label"].as_str().unwrap_or("")
+        );
+    }
+}
+
+async fn events(cmd: &EventsCmd, c: &Client, g: &Global) -> Result<ExitCode, Error> {
+    let json = g.json;
+    match cmd {
+        EventsCmd::List => {
+            let v: Value = c.get("/v1/notify/events").await?;
+            out(json, &v, print_events);
+        }
+        EventsCmd::Enable { id } | EventsCmd::Disable { id } => {
+            let on = matches!(cmd, EventsCmd::Enable { .. });
+            if g.dry_run {
+                out(json, &json!({"would_set": id, "enabled": on}), |_| {
+                    println!("Would switch '{id}' {}.", if on { "on" } else { "off" })
+                });
+                return Ok(ExitCode::Ok);
+            }
+            let v: Value = c
+                .call_put(&format!("/v1/notify/events/{id}"), json!({"enabled": on}))
+                .await?;
+            out(json, &v, print_events);
+        }
+        EventsCmd::Sample { ids } => {
+            if g.dry_run {
+                out(json, &json!({"would_send_samples": ids}), |_| {
+                    println!("Would send sample messages for: {}.", ids.join(", "))
+                });
+                return Ok(ExitCode::Ok);
+            }
+            let v: Value = c
+                .post("/v1/notify/events/sample", Some(json!({"ids": ids})))
+                .await?;
+            out(json, &v, |v| {
+                println!(
+                    "Queued {} sample(s); they arrive within {} s, together in one message.",
+                    v["queued"], v["sent_within_secs"]
+                )
+            });
         }
     }
     Ok(ExitCode::Ok)

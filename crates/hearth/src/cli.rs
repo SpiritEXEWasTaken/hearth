@@ -553,6 +553,24 @@ pub enum NotifyCmd {
     },
     /// Forget the Telegram token and chat.
     RemoveTelegram,
+    /// Which events are sent: list, switch on or off, send samples.
+    #[command(subcommand)]
+    Events(EventsCmd),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum EventsCmd {
+    /// List the events and whether each is on.
+    List,
+    /// Switch an event on.
+    Enable { id: String },
+    /// Switch an event off.
+    Disable { id: String },
+    /// Send sample messages for these events (through the real batching), to see what they look like.
+    Sample {
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]

@@ -155,6 +155,7 @@ impl Jobs {
                     tracing::warn!("cannot save job: {e}");
                 }
             });
+            super::notify_events::job_finished(&state, &snapshot);
         });
         id
     }

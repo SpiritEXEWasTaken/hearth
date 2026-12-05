@@ -111,7 +111,7 @@ test('the token never reaches the API, only the fake server', async ({ page }) =
 test('removing the channel forgets everything', async ({ page }) => {
 	await login(page);
 	await page.goto('/settings#notifications');
-	await page.getByRole('button', { name: 'Remove' }).click();
+	await page.locator('#notifications').getByRole('button', { name: 'Remove', exact: true }).click();
 	await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click();
 	await expect(page.getByLabel('Bot token')).toBeVisible();
 	const st = await apiAs(page, 'GET', '/v1/notify');
