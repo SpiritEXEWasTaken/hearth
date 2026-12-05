@@ -7,9 +7,12 @@
 	import { JobRun } from '#lib/components/jobrun.svelte.ts';
 	import Updates from './Updates.svelte';
 	import Packages from './Packages.svelte';
+	import Doctor from './Doctor.svelte';
 
 	const job = new JobRun();
-	const tab = $derived(page.url.searchParams.get('tab') === 'packages' ? 'packages' : 'updates');
+	const tab = $derived(
+		page.url.searchParams.get('tab') === 'packages' ? 'packages' : page.url.searchParams.get('tab') === 'doctor' ? 'doctor' : 'updates'
+	);
 	function setTab(t: string) {
 		goto(t === 'updates' ? '/system' : `/system?tab=${t}`, { replace: true, reset: false });
 	}
@@ -26,9 +29,14 @@
 	<button role="tab" aria-selected={tab === 'packages'} class:on={tab === 'packages'} onclick={() => setTab('packages')}>
 		<Icon name="box" size={16} /> Packages
 	</button>
+	<button role="tab" aria-selected={tab === 'doctor'} class:on={tab === 'doctor'} onclick={() => setTab('doctor')}>
+		<Icon name="shield" size={16} /> Doctor
+	</button>
 </div>
 
-{#if tab === 'packages'}
+{#if tab === 'doctor'}
+	<Doctor {job} />
+{:else if tab === 'packages'}
 	<Packages {job} />
 {:else}
 	<Updates {job} />

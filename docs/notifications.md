@@ -33,6 +33,8 @@ All commands accept `--json`; `--dry-run` shows what would happen without contac
 | `disk_full` | A disk is 90% full or more |
 | `backup_failed` | A backup job failed |
 | `reboot_pending` | System updates need a reboot (reminder after a week) |
+| `clock_unsynced` | The clock hasn't been set by network time for 5 minutes (see [the Doctor](doctor.md)) |
+| `cleanup_done` | A Docker cleanup removed old images (the message says how much it freed) |
 | `cert_expiring` | An HTTPS certificate has under 14 days left (renewal is automatic, so this means it isn't working) |
 
 Not there yet: "Hearth or the store has an update" (Hearth has nothing that checks for its own updates yet).

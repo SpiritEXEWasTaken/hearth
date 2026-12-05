@@ -110,7 +110,7 @@ pub fn now() -> i64 {
         .unwrap_or_else(super::db::now)
 }
 
-fn host_tz() -> TimeZone {
+pub(super) fn host_tz() -> TimeZone {
     TimeZone::get(&super::host_timezone()).unwrap_or(TimeZone::UTC)
 }
 
@@ -309,6 +309,9 @@ pub async fn build_digest(state: &State) -> Message {
         }
         lines.push(text);
     }
+    if let Some(l) = super::doctor::digest_line(state, now) {
+        lines.push(l);
+    }
     lines.push(if reboot.needed {
         format!(
             "Reboot: needed. {}",
@@ -436,7 +439,7 @@ struct ScheduleView {
     digest: DigestView,
 }
 
-fn day_name(w: Weekday) -> &'static str {
+pub(super) fn day_name(w: Weekday) -> &'static str {
     match w {
         Weekday::Monday => "mon",
         Weekday::Tuesday => "tue",
