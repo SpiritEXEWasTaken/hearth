@@ -30,6 +30,12 @@ uses under 30 MB of RAM when idle.
 > or Hearth's own one, with an admin account created on first run ([docs/web-ui.md](docs/web-ui.md)).
 > Apps can be installed from Hearth's own signed app store, with install options (GPU, editions) and host
 > checks (CPU type, RAM, disk, ports, folders) instead of duplicate entries ([docs/store.md](docs/store.md)).
+> Hearth can message you on Telegram about things that need attention (an app that is down, a failed
+> backup or update, a full disk, a certificate about to expire), with quiet hours and a weekly digest
+> ([docs/notifications.md](docs/notifications.md)). The Doctor (System → Doctor, or `hearth doctor`)
+> checks disk space, the clock, a pending reboot and recent failures, can clean up unused Docker images
+> (with a preview, and an optional weekly schedule that is off by default), and lets you mark a failure
+> as fixed ([docs/doctor.md](docs/doctor.md)).
 
 ## Goals
 
