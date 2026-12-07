@@ -19,6 +19,19 @@ async function reachable(base: string) {
 	}
 }
 
+test('plain http:// on the redirect port goes on to HTTPS', async ({ page }) => {
+	const ctx = await pwRequest.newContext({ ignoreHTTPSErrors: true });
+	const r = await ctx.get('http://127.0.0.1:9080/settings?tab=x', { maxRedirects: 0 });
+	expect(r.status()).toBe(308);
+	expect(r.headers()['location']).toBe('https://127.0.0.1:9443/settings?tab=x');
+	const followed = await ctx.get('http://127.0.0.1:9080/ca.crt');
+	expect(followed.ok()).toBe(true);
+	await ctx.dispose();
+	await login(page);
+	await page.goto('/settings');
+	await expect(page.getByTestId('redirect-note')).toContainText('sends browsers on to HTTPS');
+});
+
 test('choose addresses, keep them, and go back to every address', async ({ page }) => {
 	await login(page);
 	await page.goto('/settings');

@@ -5,8 +5,11 @@ separate web server.
 
 ## Addresses and certificates
 
-The daemon listens on port **443** (`--web-listen`, default `[::]:443`; `off` disables it). Port 80 is
-added once CasaOS is gone (it will redirect to HTTPS). Which certificate a browser gets depends on the
+The daemon listens on port **443** (`--web-listen`, default `[::]:443`; `off` disables it). Plain
+`http://` on port **80** answers every request with a permanent redirect (308) to the same address and path
+over HTTPS (`--web-redirect-port` / `HEARTH_WEB_REDIRECT_PORT`, default 80, `off` disables it). The
+redirect follows the web UI's addresses (below); if another program holds port 80, Hearth logs it once and
+tries again every 30 seconds. Which certificate a browser gets depends on the
 name it asked for:
 
 | Address | Certificate | Browser warning? |

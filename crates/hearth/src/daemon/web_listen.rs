@@ -17,6 +17,7 @@ use hearth_core::Error;
 use hearth_core::model::scopes;
 use hearth_core::output::Envelope;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -54,6 +55,23 @@ struct Running {
     /// What should be listening, and the loops that are.
     wanted: Vec<SocketAddr>,
     loops: Vec<(SocketAddr, JoinHandle<()>)>,
+    /// The plain-HTTP port that redirects to HTTPS (same addresses), and its loops.
+    redirect_port: Option<u16>,
+    redirect_loops: Vec<(SocketAddr, JoinHandle<()>)>,
+    /// Sockets whose failure was already logged (so the 30 s retries don't fill the log).
+    warned: HashSet<SocketAddr>,
+}
+
+impl Running {
+    fn redirect_wanted(&self) -> Vec<SocketAddr> {
+        self.redirect_port
+            .map(|p| self.wanted.iter().map(|a| SocketAddr::new(a.ip(), p)).collect())
+            .unwrap_or_default()
+    }
+
+    fn https_port(&self) -> u16 {
+        self.wanted.first().map_or(443, SocketAddr::port)
+    }
 }
 
 /// The web UI's listening sockets, which can be swapped while Hearth runs.
@@ -62,12 +80,18 @@ pub struct WebListeners {
     /// The addresses from `--web-listen` / `HEARTH_WEB_LISTEN` (default `[::]:443`): used when no
     /// addresses are chosen, and the port for chosen ones.
     base: Mutex<Vec<SocketAddr>>,
+    /// `--web-redirect-port` (default 80; None = off).
+    redirect_port: Mutex<Option<u16>>,
     running: tokio::sync::Mutex<Option<Running>>,
 }
 
 impl WebListeners {
     pub fn set_base(&self, base: Vec<SocketAddr>) {
         *self.base.lock().unwrap_or_else(|p| p.into_inner()) = base;
+    }
+
+    pub fn set_redirect_port(&self, port: Option<u16>) {
+        *self.redirect_port.lock().unwrap_or_else(|p| p.into_inner()) = port;
     }
 
     fn port(&self) -> u16 {
@@ -105,6 +129,9 @@ impl WebListeners {
             handler,
             wanted,
             loops: Vec::new(),
+            redirect_port: *self.redirect_port.lock().unwrap_or_else(|p| p.into_inner()),
+            redirect_loops: Vec::new(),
+            warned: HashSet::new(),
         };
         bind_missing(&mut r);
         *self.running.lock().await = Some(r);
@@ -128,6 +155,18 @@ impl WebListeners {
         Ok(failed)
     }
 
+    /// The plain-HTTP redirect sockets listening now, and its port.
+    async fn redirecting(&self) -> (Option<u16>, Vec<String>) {
+        let guard = self.running.lock().await;
+        match guard.as_ref() {
+            Some(r) => (
+                r.redirect_port,
+                r.redirect_loops.iter().map(|(a, _)| a.to_string()).collect(),
+            ),
+            None => (None, Vec::new()),
+        }
+    }
+
     async fn listening(&self) -> (Vec<String>, Vec<String>) {
         let guard = self.running.lock().await;
         let Some(r) = guard.as_ref() else {
@@ -148,7 +187,7 @@ impl WebListeners {
         loop {
             tokio::time::sleep(RETRY).await;
             if let Some(r) = self.running.lock().await.as_mut()
-                && r.loops.len() < r.wanted.len()
+                && (r.loops.len() < r.wanted.len() || r.redirect_loops.len() < r.redirect_wanted().len())
             {
                 bind_missing(r);
             }
@@ -157,14 +196,15 @@ impl WebListeners {
 }
 
 async fn close_all(r: &mut Running) {
-    for (_, h) in r.loops.drain(..) {
+    let all: Vec<_> = r.loops.drain(..).chain(r.redirect_loops.drain(..)).collect();
+    for (_, h) in all {
         h.abort();
         // Waiting makes sure the socket is closed before anything binds the port again.
         let _ = h.await;
     }
 }
 
-/// Binds each wanted address that isn't listening yet; returns the failures.
+/// Binds each wanted address that isn't listening yet; returns the HTTPS failures.
 fn bind_missing(r: &mut Running) -> Vec<String> {
     let mut failed = Vec::new();
     for addr in r.wanted.clone() {
@@ -173,6 +213,7 @@ fn bind_missing(r: &mut Running) -> Vec<String> {
         }
         match super::web::bind(addr) {
             Ok(l) => {
+                r.warned.remove(&addr);
                 tracing::info!(%addr, "web UI listening (HTTPS)");
                 let h = tokio::spawn(super::web::accept_loop(
                     l,
@@ -183,12 +224,116 @@ fn bind_missing(r: &mut Running) -> Vec<String> {
                 r.loops.push((addr, h));
             }
             Err(e) => {
-                tracing::warn!(%addr, "web UI not listening: {e}");
+                if r.warned.insert(addr) {
+                    tracing::warn!(%addr, "web UI not listening: {e}");
+                }
                 failed.push(format!("{addr}: {e}"));
             }
         }
     }
+    let https_port = r.https_port();
+    for addr in r.redirect_wanted() {
+        if r.redirect_loops.iter().any(|(a, _)| *a == addr) {
+            continue;
+        }
+        match super::web::bind(addr) {
+            Ok(l) => {
+                r.warned.remove(&addr);
+                tracing::info!(%addr, "sending plain HTTP on to the HTTPS web UI");
+                r.redirect_loops
+                    .push((addr, tokio::spawn(redirect_loop(l, https_port))));
+            }
+            Err(e) => {
+                if r.warned.insert(addr) {
+                    tracing::warn!(%addr, "no HTTP-to-HTTPS redirect here: {e}");
+                }
+            }
+        }
+    }
     failed
+}
+
+/// Answers every plain-HTTP request with a permanent redirect to the same address over HTTPS.
+async fn redirect_loop(listener: tokio::net::TcpListener, https_port: u16) {
+    let limit = Arc::new(tokio::sync::Semaphore::new(64));
+    loop {
+        let (tcp, _) = match listener.accept().await {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::debug!("accept: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let Ok(permit) = limit.clone().try_acquire_owned() else {
+            continue;
+        };
+        let local = tcp.local_addr().ok().map(|a| a.ip().to_canonical());
+        tokio::spawn(async move {
+            let _permit = permit;
+            let svc = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+                let host = req
+                    .headers()
+                    .get(hyper::header::HOST)
+                    .and_then(|h| h.to_str().ok())
+                    .map(str::to_string);
+                let path = req
+                    .uri()
+                    .path_and_query()
+                    .map_or("/".to_string(), |p| p.as_str().to_string());
+                let to = redirect_target(host.as_deref(), local, &path, https_port);
+                async move {
+                    let resp = hyper::Response::builder()
+                        .status(hyper::StatusCode::PERMANENT_REDIRECT)
+                        .header(hyper::header::LOCATION, to)
+                        .header(hyper::header::CONTENT_LENGTH, "0")
+                        .body(axum::body::Body::empty());
+                    Ok::<_, std::convert::Infallible>(resp.unwrap_or_default())
+                }
+            });
+            let conn = hyper::server::conn::http1::Builder::new()
+                .timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(Duration::from_secs(10))
+                .serve_connection(hyper_util::rt::TokioIo::new(tcp), svc);
+            let _ = conn.await;
+        });
+    }
+}
+
+/// `http://jarvis/settings` → `https://jarvis/settings` (with the port when the web UI isn't on 443).
+/// A missing or odd Host header falls back to the address the request came in on.
+fn redirect_target(host: Option<&str>, local: Option<IpAddr>, path: &str, https_port: u16) -> String {
+    let name = host
+        .map(|h| {
+            // Drop the port: "[::1]:80" → "[::1]", "jarvis:80" → "jarvis".
+            match h.rfind(':') {
+                Some(i) if !h[i..].contains(']') && (h.starts_with('[') || h.matches(':').count() == 1) => {
+                    &h[..i]
+                }
+                _ => h,
+            }
+        })
+        .filter(|h| {
+            !h.is_empty()
+                && h.len() <= 255
+                && h.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':'))
+        })
+        .map(str::to_string)
+        .or_else(|| {
+            local.map(|ip| match ip {
+                IpAddr::V6(v) => format!("[{v}]"),
+                IpAddr::V4(v) => v.to_string(),
+            })
+        })
+        .unwrap_or_else(|| "localhost".into());
+    let port = if https_port == 443 {
+        String::new()
+    } else {
+        format!(":{https_port}")
+    };
+    let path = if path.starts_with('/') { path } else { "/" };
+    format!("https://{name}{port}{path}")
 }
 
 fn read_chosen(st: &State) -> Option<Vec<IpAddr>> {
@@ -274,10 +419,14 @@ pub struct ListenView {
     not_listening: Vec<String>,
     /// Unix time an unconfirmed change goes back, if there is one.
     pending_until: Option<i64>,
+    /// The plain-HTTP port that sends browsers on to HTTPS (None = off), and where it listens.
+    redirect_port: Option<u16>,
+    redirect_listening: Vec<String>,
 }
 
 async fn view(st: &State, current: Option<IpAddr>) -> ListenView {
     let (listening, not_listening) = st.web_listeners.listening().await;
+    let (redirect_port, redirect_listening) = st.web_listeners.redirecting().await;
     ListenView {
         chosen: read_chosen(st),
         port: st.web_listeners.port(),
@@ -285,6 +434,8 @@ async fn view(st: &State, current: Option<IpAddr>) -> ListenView {
         listening,
         not_listening,
         pending_until: read_pending(st).map(|p| p.until),
+        redirect_port,
+        redirect_listening,
     }
 }
 
@@ -419,5 +570,30 @@ mod tests {
         assert_eq!(label(&"fd7a:115c:a1e0::e432:ad3f".parse().unwrap()), "Tailscale");
         assert_eq!(label(&"10.0.0.75".parse().unwrap()), "home network");
         assert_eq!(label(&"100.200.1.1".parse().unwrap()), "public");
+    }
+
+    #[test]
+    fn redirects() {
+        let l: Option<IpAddr> = Some("10.0.0.75".parse().unwrap());
+        assert_eq!(
+            redirect_target(Some("jarvis"), l, "/settings?x=1", 443),
+            "https://jarvis/settings?x=1"
+        );
+        assert_eq!(redirect_target(Some("jarvis:80"), l, "/", 443), "https://jarvis/");
+        assert_eq!(
+            redirect_target(Some("10.0.0.75:8080"), l, "/a", 9443),
+            "https://10.0.0.75:9443/a"
+        );
+        assert_eq!(redirect_target(Some("[::1]:80"), l, "/", 443), "https://[::1]/");
+        assert_eq!(redirect_target(Some("[::1]"), l, "/", 443), "https://[::1]/");
+        assert_eq!(redirect_target(None, l, "/", 443), "https://10.0.0.75/");
+        assert_eq!(
+            redirect_target(Some("evil\r\nx"), l, "/", 443),
+            "https://10.0.0.75/"
+        );
+        assert_eq!(
+            redirect_target(None, Some("fd7a::1".parse().unwrap()), "/", 443),
+            "https://[fd7a::1]/"
+        );
     }
 }

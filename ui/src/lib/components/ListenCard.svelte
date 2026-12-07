@@ -87,6 +87,15 @@
 			the others for another app. Apps on their own name (<span class="mono">https://app.yourname.duckdns.org</span>)
 			are served through these addresses too.
 		</p>
+		{#if v.redirect_port}
+			<p class="small muted" data-testid="redirect-note">
+				{#if v.redirect_listening.length}
+					Plain <span class="mono">http://</span> on port {v.redirect_port} sends browsers on to HTTPS, on the same addresses.
+				{:else}
+					Port {v.redirect_port} should send <span class="mono">http://</span> visitors on to HTTPS, but another program is using it.
+				{/if}
+			</p>
+		{/if}
 		<label class="check">
 			<input type="radio" name="listen-mode" value="all" bind:group={mode} />
 			<span>Every address</span>

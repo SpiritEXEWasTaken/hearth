@@ -43,7 +43,7 @@ export HEARTH_NOTIFY_FAKE_FILE="$T/notify-fake.json" HEARTH_E2E_NOTIFY_FAKE="$T/
 "$BIN" helper --helper-socket "$T/helper.sock" --daemon-user "$(id -un)" --lib-dir "$T/lib" --backups-dir "$T/backups" > "$T/helper.log" 2>&1 &
 HP=$!
 sleep 1
-"$BIN" --socket "$T/h.sock" daemon --state-dir "$T/state" --helper-socket "$T/helper.sock" --web-listen 127.0.0.1:9443 > "$T/daemon.log" 2>&1 &
+"$BIN" --socket "$T/h.sock" daemon --state-dir "$T/state" --helper-socket "$T/helper.sock" --web-listen 127.0.0.1:9443 --web-redirect-port 9080 > "$T/daemon.log" 2>&1 &
 DP=$!
 for _ in $(seq 30); do [ -S "$T/h.sock" ] && break; sleep 0.5; done
 export HEARTH_SETUP_CODE
