@@ -239,6 +239,7 @@
 	}
 	.main-col {
 		min-width: 0;
+		overflow-x: clip;
 		display: flex;
 		flex-direction: column;
 	}
@@ -331,8 +332,12 @@
 			background: var(--bg-raised);
 			border-top: 1px solid var(--border);
 			padding-bottom: env(safe-area-inset-bottom);
+			/* Own compositor layer: keeps the bar steady while Chrome's address bar slides in and out. */
+			transform: translateZ(0);
+			will-change: transform;
 		}
 		.bottombar a {
+			min-width: 0;
 			display: flex;
 			flex-direction: column;
 			align-items: center;

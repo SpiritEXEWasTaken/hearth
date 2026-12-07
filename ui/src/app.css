@@ -81,6 +81,9 @@
 html,
 body {
 	margin: 0;
+	/* Nothing may make the page wider than the screen: on Android that lets the page slide sideways
+	   and the fixed bottom bar jumps or disappears. (clip, unlike hidden, keeps sticky headers working.) */
+	overflow-x: clip;
 	background: var(--bg);
 	color: var(--text);
 	font-family: var(--sans);
@@ -137,6 +140,17 @@ h3 {
 	display: flex;
 	flex-direction: column;
 	gap: 1rem;
+}
+/* Children of a stack may shrink below their content's width (a flex item's default is not to), so a
+   wide table or a long address can't push a card past the screen edge. */
+.stack > *,
+.card {
+	min-width: 0;
+}
+/* Long addresses, fingerprints and code break instead of running off the screen. */
+.card,
+.notice {
+	overflow-wrap: anywhere;
 }
 .row {
 	display: flex;
@@ -253,6 +267,26 @@ label {
 	font-weight: 600;
 	font-size: 0.88rem;
 }
+/* Checkboxes and radios sit beside their text, at their natural size (not stretched like text inputs). */
+input[type='checkbox'],
+input[type='radio'] {
+	width: 1.1rem;
+	height: 1.1rem;
+	min-height: 0;
+	padding: 0;
+	margin: 0;
+	flex-shrink: 0;
+	accent-color: var(--accent);
+	box-shadow: none;
+}
+label:has(> input[type='checkbox']),
+label:has(> input[type='radio']) {
+	flex-direction: row;
+	align-items: center;
+	gap: 0.55rem;
+	font-weight: 500;
+	cursor: pointer;
+}
 label .hint {
 	font-weight: 400;
 	color: var(--text-muted);
@@ -313,6 +347,24 @@ label .hint {
 	border-color: color-mix(in srgb, var(--ok) 35%, transparent);
 }
 
+/* Icons in buttons, links and headings line up with the text's middle. */
+button svg,
+.btn svg,
+a svg,
+h1 svg,
+h2 svg,
+h3 svg {
+	flex-shrink: 0;
+	display: block;
+}
+h1:has(> svg),
+h2:has(> svg),
+h3:has(> svg) {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+}
+
 table {
 	width: 100%;
 	border-collapse: collapse;
@@ -338,6 +390,17 @@ tr:last-child td {
 }
 .table-wrap {
 	overflow-x: auto;
+}
+/* On a phone a wide table scrolls inside its card instead of making the whole page wider. */
+@media (max-width: 760px) {
+	.card table {
+		display: block;
+		overflow-x: auto;
+		max-width: 100%;
+	}
+	th {
+		white-space: nowrap;
+	}
 }
 
 pre {

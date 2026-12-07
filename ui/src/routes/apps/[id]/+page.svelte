@@ -177,7 +177,11 @@
 		overflow-x: auto;
 		scrollbar-width: none;
 	}
+	.tabs::-webkit-scrollbar {
+		display: none;
+	}
 	.tabs button {
+		flex-shrink: 0;
 		border: none;
 		background: none;
 		border-radius: 0;

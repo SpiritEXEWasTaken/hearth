@@ -64,8 +64,15 @@
 		gap: 0.25rem;
 		border-bottom: 1px solid var(--border);
 		margin-bottom: 1rem;
+		overflow-x: auto;
+		scrollbar-width: none;
+	}
+	.tabs::-webkit-scrollbar {
+		display: none;
 	}
 	.tabs button {
+		white-space: nowrap;
+		flex-shrink: 0;
 		border: none;
 		background: none;
 		border-radius: 0;
