@@ -52,6 +52,8 @@ pub struct DaemonConfig {
     pub pgid: u32,
     /// Addresses for the HTTPS web UI (empty: no web UI).
     pub web_listen: Vec<std::net::SocketAddr>,
+    /// Plain-HTTP port that redirects to the web UI (None: off).
+    pub web_redirect_port: Option<u16>,
 }
 
 impl Default for DaemonConfig {
@@ -65,6 +67,7 @@ impl Default for DaemonConfig {
             puid: 1000,
             pgid: 1000,
             web_listen: vec!["[::]:443".parse().expect("address")],
+            web_redirect_port: Some(80),
         }
     }
 }
@@ -218,6 +221,7 @@ pub async fn run(cfg: DaemonConfig) -> Result<(), String> {
         }
         state.certs.set_domain(domain::load_certs(&state));
         tokio::spawn(tls::refresher(state.clone()));
+        state.web_listeners.set_redirect_port(cfg.web_redirect_port);
         tokio::spawn(web::serve(state.clone(), cfg.web_listen.clone()));
         for (app, problem) in state.proxies.sync(&state) {
             tracing::warn!(app, "app HTTPS: {problem}");

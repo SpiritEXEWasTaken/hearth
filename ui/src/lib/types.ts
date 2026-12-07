@@ -443,4 +443,6 @@ export type ListenView = {
 	listening: string[];
 	not_listening: string[];
 	pending_until: number | null;
+	redirect_port: number | null;
+	redirect_listening: string[];
 };

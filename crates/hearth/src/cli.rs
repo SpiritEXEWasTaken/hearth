@@ -713,6 +713,9 @@ pub struct DaemonArgs {
     /// Where the HTTPS web UI listens: comma-separated addresses, or "off".
     #[arg(long, env = "HEARTH_WEB_LISTEN", default_value = "[::]:443")]
     pub web_listen: String,
+    /// Plain-HTTP port that sends browsers on to the HTTPS web UI (same addresses), or "off".
+    #[arg(long, env = "HEARTH_WEB_REDIRECT_PORT", default_value = "80")]
+    pub web_redirect_port: String,
 }
 
 #[derive(Debug, Args)]

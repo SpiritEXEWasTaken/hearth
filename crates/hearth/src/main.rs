@@ -161,6 +161,7 @@ async fn run(cli: &Cli) -> Result<ExitCode, Error> {
                 puid: a.puid,
                 pgid: a.pgid,
                 web_listen: parse_listen(&a.web_listen)?,
+                web_redirect_port: parse_port_or_off(&a.web_redirect_port)?,
                 ..Default::default()
             };
             daemon::run(cfg).await.map_err(Error::Other)?;
@@ -343,6 +344,18 @@ pub(crate) fn print_json<T: Serialize>(value: &T) {
 }
 
 /// `[::]:443,127.0.0.1:9443` or `off`.
+fn parse_port_or_off(s: &str) -> Result<Option<u16>, Error> {
+    let s = s.trim();
+    if s.eq_ignore_ascii_case("off") || s.is_empty() {
+        return Ok(None);
+    }
+    s.parse::<u16>()
+        .ok()
+        .filter(|p| *p != 0)
+        .map(Some)
+        .ok_or_else(|| Error::Usage(format!("--web-redirect-port: '{s}' isn't a port (or off)")))
+}
+
 fn parse_listen(s: &str) -> Result<Vec<std::net::SocketAddr>, Error> {
     if s.trim().eq_ignore_ascii_case("off") || s.trim().is_empty() {
         return Ok(Vec::new());

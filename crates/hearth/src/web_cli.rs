@@ -66,6 +66,16 @@ fn print_listen(v: &Value, dry_run: bool) {
     if dry_run {
         return;
     }
+    if let Some(rp) = v["redirect_port"].as_u64() {
+        let n = v["redirect_listening"].as_array().map_or(0, Vec::len);
+        if n > 0 {
+            println!("Plain http:// on port {rp} sends browsers on to HTTPS (same addresses).");
+        } else {
+            println!(
+                "Port {rp} should send browsers on to HTTPS, but it couldn't be opened (taken by another program?)."
+            );
+        }
+    }
     for a in v["not_listening"].as_array().into_iter().flatten() {
         println!(
             "  not listening yet on {} (tried again every 30 s)",
