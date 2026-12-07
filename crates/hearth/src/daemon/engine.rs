@@ -264,7 +264,7 @@ pub fn ports_in_use() -> HashSet<(String, u16)> {
 }
 
 /// Published host ports of a compose text: (protocol, port).
-fn published_ports(compose_text: &str) -> Vec<(String, u16)> {
+pub(super) fn published_ports(compose_text: &str) -> Vec<(String, u16)> {
     let Ok(c) = hearth_casaos::ComposeFile::parse(compose_text, "compose.yaml") else {
         return Vec::new();
     };

@@ -8,10 +8,11 @@
 	import Updates from './Updates.svelte';
 	import Packages from './Packages.svelte';
 	import Doctor from './Doctor.svelte';
+	import Ports from './Ports.svelte';
 
 	const job = new JobRun();
 	const tab = $derived(
-		page.url.searchParams.get('tab') === 'packages' ? 'packages' : page.url.searchParams.get('tab') === 'doctor' ? 'doctor' : 'updates'
+		(['packages', 'doctor', 'ports'] as const).find((t) => t === page.url.searchParams.get('tab')) ?? 'updates'
 	);
 	function setTab(t: string) {
 		goto(t === 'updates' ? '/system' : `/system?tab=${t}`, { replace: true, reset: false });
@@ -32,9 +33,14 @@
 	<button role="tab" aria-selected={tab === 'doctor'} class:on={tab === 'doctor'} onclick={() => setTab('doctor')}>
 		<Icon name="shield" size={16} /> Doctor
 	</button>
+	<button role="tab" aria-selected={tab === 'ports'} class:on={tab === 'ports'} onclick={() => setTab('ports')}>
+		<Icon name="external" size={16} /> Ports
+	</button>
 </div>
 
-{#if tab === 'doctor'}
+{#if tab === 'ports'}
+	<Ports />
+{:else if tab === 'doctor'}
 	<Doctor {job} />
 {:else if tab === 'packages'}
 	<Packages {job} />

@@ -94,6 +94,14 @@ impl WebListeners {
         *self.redirect_port.lock().unwrap_or_else(|p| p.into_inner()) = port;
     }
 
+    /// The HTTPS port and the plain-HTTP redirect port (None = off), as configured.
+    pub fn configured_ports(&self) -> (u16, Option<u16>) {
+        (
+            self.port(),
+            *self.redirect_port.lock().unwrap_or_else(|p| p.into_inner()),
+        )
+    }
+
     fn port(&self) -> u16 {
         self.base
             .lock()

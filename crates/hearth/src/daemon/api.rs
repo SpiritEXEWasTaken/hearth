@@ -60,6 +60,7 @@ pub fn router(state: State) -> Router {
         .route("/v1/tokens", get(list_tokens).post(create_token))
         .route("/v1/tokens/{id}", delete(revoke_token))
         .merge(super::api_changes::routes())
+        .merge(super::ports::routes())
         .merge(super::system::routes())
         .merge(super::web_auth::routes())
         .merge(super::web::api_routes())

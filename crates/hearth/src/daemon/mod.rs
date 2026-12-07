@@ -18,6 +18,7 @@ mod migrate;
 mod notify;
 mod notify_events;
 mod notify_quiet;
+mod ports;
 mod proxy;
 mod rename;
 mod setup;
