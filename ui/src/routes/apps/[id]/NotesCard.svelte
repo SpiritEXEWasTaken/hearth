@@ -11,7 +11,9 @@
 	async function load() {
 		try {
 			const n = await get<{ text: string }>(`/v1/apps/${encodeURIComponent(appId)}/notes`);
-			text = saved = n.text;
+			saved = n.text;
+			// Never replace what's being typed.
+			if (!editing) text = n.text;
 		} catch (e) {
 			error = errorText(e);
 		}
@@ -29,9 +31,15 @@
 			busy = false;
 		}
 	}
+	// The app page reloads the app every 5 s, which re-runs anything that reads appId even when it is the
+	// same app. Only load the notes when it really is a different app.
+	let loadedFor = '';
 	$effect(() => {
-		appId;
-		load();
+		if (appId !== loadedFor) {
+			loadedFor = appId;
+			editing = false;
+			load();
+		}
 	});
 </script>
 
