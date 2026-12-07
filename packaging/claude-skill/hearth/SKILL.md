@@ -159,6 +159,12 @@ person asks for it. Account changes need root or an admin token, and passwords a
 `sudo hearth web user-add NAME --role viewer|admin`, `user-password NAME`, `user-role NAME ROLE`,
 `user-remove NAME`. Don't create admin accounts on your own initiative.
 
+## HTTPS for apps
+
+`hearth app https <app> --json` shows an app's HTTPS port, subdomain and addresses (read-only). Changes:
+`--on [--port N]` (with your own domain it also gets a subdomain from its title), `--subdomain NAME`,
+`--no-subdomain`, `--off`, and `--test` to check it answers through the proxy. Use `--dry-run` first.
+
 ## Migrating from CasaOS
 
 `hearth migrate casaos --json` is read-only. `backup`, `adopt <app> [--fix ID]` and `undo <app>`
