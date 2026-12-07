@@ -20,6 +20,7 @@ mod notify_events;
 mod notify_quiet;
 mod ports;
 mod proxy;
+mod release_notes;
 mod rename;
 mod setup;
 pub mod stats;

@@ -58,6 +58,8 @@ pub struct RemoteImage {
     pub platforms: Vec<String>,
     /// Compressed download size for this platform (sum of the layers), in bytes.
     pub size: Option<u64>,
+    /// Where the image's source lives (`org.opencontainers.image.source`, else `.url`).
+    pub source: Option<String>,
 }
 
 pub struct RegistryClient {
@@ -217,7 +219,7 @@ impl RegistryClient {
             .as_ref()
             .and_then(|m| m.layers.as_ref())
             .map(|l| l.iter().filter_map(|x| x.size).sum());
-        let (version, created) = match manifest.and_then(|m| m.config) {
+        let (version, created, source) = match manifest.and_then(|m| m.config) {
             Some(cfg) => {
                 let url = format!("{}/v2/{}/blobs/{}", self.base(r), r.repository, cfg.digest);
                 let c: ImageConfig = self
@@ -232,9 +234,12 @@ impl RegistryClient {
                     platforms.push(format!("{os}/{arch}"));
                 }
                 let labels = c.config.and_then(|c| c.labels).unwrap_or_default();
-                (version_from_labels(&labels), c.created)
+                let source = ["org.opencontainers.image.source", "org.opencontainers.image.url"]
+                    .iter()
+                    .find_map(|k| labels.get(*k).filter(|v| !v.is_empty()).cloned());
+                (version_from_labels(&labels), c.created, source)
             }
-            None => (None, None),
+            None => (None, None, None),
         };
         Ok(RemoteImage {
             digest,
@@ -243,6 +248,7 @@ impl RegistryClient {
             created,
             platforms,
             size,
+            source,
         })
     }
 

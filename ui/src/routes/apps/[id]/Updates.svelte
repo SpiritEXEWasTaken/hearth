@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { post, errorText } from '#lib/api.ts';
+	import { get, post, errorText } from '#lib/api.ts';
 	import type { AppDetail, UpdatePlan } from '#lib/types.ts';
 	import type { JobRun } from '#lib/components/jobrun.svelte.ts';
 	import { ago } from '#lib/format.ts';
@@ -17,6 +17,33 @@
 	let error = $state('');
 	let plan = $state<UpdatePlan | null>(null);
 	let confirming = $state(false);
+
+	type Release = { tag: string; name: string; url: string; published_at: string | null; body: string; breaking: boolean };
+	type Notes = {
+		service: string;
+		running_version: string | null;
+		latest_version: string | null;
+		releases_url: string | null;
+		releases: Release[];
+		breaking: boolean;
+		note: string | null;
+	};
+	let notes = $state<Notes[] | null>(null);
+	let notesBusy = $state(false);
+	let notesError = $state('');
+	const breaking = $derived((notes ?? []).some((n) => n.breaking));
+
+	async function loadNotes() {
+		notesBusy = true;
+		notesError = '';
+		try {
+			notes = await get<Notes[]>(`/v1/apps/${encodeURIComponent(app.id)}/release-notes`);
+		} catch (e) {
+			notesError = errorText(e);
+		} finally {
+			notesBusy = false;
+		}
+	}
 
 	const available = $derived(app.images.filter((i) => i.latest?.update_available));
 	const majors = $derived(app.images.filter((i) => i.latest?.newer_major));
@@ -39,6 +66,7 @@
 		error = '';
 		try {
 			plan = await post<UpdatePlan>(`/v1/apps/${encodeURIComponent(app.id)}/update`, { dry_run: true });
+			if (!notes) await loadNotes();
 			confirming = true;
 		} catch (e) {
 			error = errorText(e);
@@ -81,6 +109,40 @@
 		{/if}
 	</div>
 
+	{#if available.length || majors.length}
+		<div class="card stack" data-testid="release-notes">
+			<div class="row">
+				<h2>Release notes</h2>
+				<div class="spacer"></div>
+				<button class="small" onclick={loadNotes} disabled={notesBusy}>{notesBusy ? 'Loading…' : notes ? 'Reload' : 'Show release notes'}</button>
+			</div>
+			{#if notesError}<div class="notice bad">{notesError}</div>{/if}
+			{#if breaking}
+				<div class="notice warn" role="alert"><strong>Breaking changes mentioned.</strong> Read the flagged releases before updating.</div>
+			{/if}
+			{#each notes ?? [] as n (n.service)}
+				<div class="stack">
+					<div>
+						<strong>{n.service}</strong>
+						{#if n.releases_url}<a class="small" href={n.releases_url} target="_blank" rel="noreferrer">All releases <Icon name="external" size={12} /></a>{/if}
+					</div>
+					{#if n.note}<div class="muted small">{n.note}</div>{/if}
+					{#each n.releases as r (r.tag)}
+						<details open={r.breaking}>
+							<summary>
+								<b>{r.name}</b>
+								{#if r.published_at}<span class="muted small">{r.published_at.slice(0, 10)}</span>{/if}
+								{#if r.breaking}<span class="badge warn">Breaking</span>{/if}
+								<a class="small" href={r.url} target="_blank" rel="noreferrer">Open</a>
+							</summary>
+							<pre class="body">{r.body || 'No notes.'}</pre>
+						</details>
+					{/each}
+				</div>
+			{/each}
+		</div>
+	{/if}
+
 	{#if majors.length}
 		<div class="notice warn">
 			<strong>New major versions exist:</strong>
@@ -102,6 +164,9 @@
 				<li><strong>{s.service}</strong>: {s.running_version ?? 'current'} → {s.new_version ?? 'newer build'}</li>
 			{/each}
 		</ul>
+		{#if breaking}
+			<div class="notice warn">The release notes mention breaking changes. Read them first.</div>
+		{/if}
 		{#if plan.backup_first}
 			<div class="notice">A database changes, so Hearth makes a backup first.</div>
 		{/if}
@@ -114,6 +179,13 @@
 </Modal>
 
 <style>
+	.body {
+		white-space: pre-wrap;
+		font-size: 0.85rem;
+		max-height: 20rem;
+		overflow: auto;
+		margin: 0.4rem 0 0;
+	}
 	.plain {
 		margin: 0;
 		padding-left: 1.1rem;

@@ -61,6 +61,7 @@ pub fn router(state: State) -> Router {
         .route("/v1/tokens/{id}", delete(revoke_token))
         .merge(super::api_changes::routes())
         .merge(super::ports::routes())
+        .merge(super::release_notes::routes())
         .merge(super::system::routes())
         .merge(super::web_auth::routes())
         .merge(super::web::api_routes())
@@ -99,7 +100,7 @@ async fn list_apps(AxState(state): AxState<State>, p: Principal) -> ApiResult<Ve
     ok(apps.into_iter().map(|a| a.summary).collect())
 }
 
-async fn find_app(state: &State, id: &str) -> Result<AppDetail, Error> {
+pub(super) async fn find_app(state: &State, id: &str) -> Result<AppDetail, Error> {
     let (apps, _) = apps::list(state).await;
     apps.into_iter()
         .find(|a| a.summary.id == id)
