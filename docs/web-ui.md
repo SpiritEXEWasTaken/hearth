@@ -22,6 +22,23 @@ name it asked for:
   before it expires. Download the CA at `https://<server>/ca.crt` (Settings → HTTPS shows how to install
   it on Android, Windows and iPhone, plus its fingerprint). `hearth web status` prints the same.
 
+### Which addresses it listens on
+
+By default the web UI answers on every address of the server (`[::]:443`). Settings → HTTPS → *Where the
+web UI listens* can limit it to chosen addresses (Tailscale, home network, …), which frees port 443 on the
+others, e.g. for a second address given to an app that needs 443 itself. Apps on their own subdomain
+(`https://app.<name>.duckdns.org`) are served through the same sockets.
+
+- **No lock-out:** a change made in the web UI is a trial. It goes back by itself after 2 minutes unless you
+  press *Keep* (on an address that still works), and an unconfirmed change is undone if Hearth restarts. The
+  card warns before saving when the address you're using isn't ticked. Going back to every address is never a trial.
+- **From the server:** `sudo hearth web listen` shows the addresses, `--only IP,IP` picks some and `--all` goes
+  back. Changes through the CLI apply at once (the CLI doesn't depend on the web UI), so `sudo hearth web listen --all`
+  is the way back if you can't reach the web UI.
+- An address that isn't on the server right now (Tailscale not up yet at boot) is tried again every 30 seconds.
+- The port and the default come from `--web-listen` / `HEARTH_WEB_LISTEN`; the setting is kept in Hearth's
+  database (`web_listen_ips`).
+
 ## HTTPS for apps (M5c)
 
 Any app with a web page can get its own HTTPS address: the app's **HTTPS** card (Overview tab) or
@@ -103,6 +120,9 @@ Tests run the whole flow against Pebble (Let's Encrypt's test server) and its fa
   versions, service state), Logs (live, searchable, per part), Settings (the compose file with a diff
   review before applying), Updates, Backups, History (go back to any revision). Start, stop and
   restart show the change's progress live, and failed changes report the automatic rollback.
+  The Overview ends with **Uninstall…**: a dialog says what happens for that kind of app (a compose app's
+  data is kept unless you tick "delete its data" and type the app's name; a service app keeps running,
+  Hearth only stops showing it), and can remove the app's add-ons too. Not shown for view-only or CasaOS apps.
 - **System** (M5b): *Updates* lists OS and Flatpak updates (security ones first), with "install the
   security updates", "install all" or a selection, always through a confirmation that shows exactly
   what will be installed; the automatic daily security updates switch (off by default); a "restart

@@ -49,6 +49,50 @@ fn read_password() -> Result<String, Error> {
     Ok(a)
 }
 
+fn print_listen(v: &Value, dry_run: bool) {
+    let port = v["port"].as_u64().unwrap_or(443);
+    let chosen: Vec<&str> = v["chosen"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let would = if dry_run { "Would listen" } else { "Listens" };
+    if v["chosen"].is_null() {
+        println!("{would} on every address (port {port}).");
+    } else {
+        println!("{would} only on: {} (port {port}).", chosen.join(", "));
+    }
+    if dry_run {
+        return;
+    }
+    for a in v["not_listening"].as_array().into_iter().flatten() {
+        println!(
+            "  not listening yet on {} (tried again every 30 s)",
+            a.as_str().unwrap_or("")
+        );
+    }
+    if let Some(t) = v["pending_until"].as_i64() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        println!(
+            "  This change was made in the web UI and isn't confirmed yet: it goes back in {} s unless you press Keep.",
+            (t - now).max(0)
+        );
+    }
+    println!("Addresses of this server:");
+    for c in v["choices"].as_array().into_iter().flatten() {
+        let ip = c["ip"].as_str().unwrap_or("");
+        let on = v["chosen"].is_null() || chosen.contains(&ip);
+        println!(
+            "  [{}] {ip}  ({})",
+            if on { "x" } else { " " },
+            c["label"].as_str().unwrap_or("")
+        );
+    }
+}
+
 async fn user_id(c: &Client, username: &str) -> Result<String, Error> {
     let users: Vec<Value> = c.get("/v1/users").await?;
     users
@@ -197,6 +241,23 @@ pub async fn run(cmd: &WebCmd, g: &Global) -> Result<ExitCode, Error> {
             }
             let v: Value = c.delete(&format!("/v1/users/{id}")).await?;
             out(json, &v, |_| println!("Removed account '{username}'."));
+        }
+        WebCmd::Listen { all, only } => {
+            let v: Value = if *all || !only.is_empty() {
+                let addresses = if *all {
+                    Value::Null
+                } else {
+                    serde_json::json!(only)
+                };
+                c.call_put(
+                    "/v1/web/listen",
+                    serde_json::json!({ "addresses": addresses, "dry_run": g.dry_run }),
+                )
+                .await?
+            } else {
+                c.get("/v1/web/listen").await?
+            };
+            out(json, &v, |v| print_listen(v, g.dry_run));
         }
     }
     Ok(ExitCode::Ok)

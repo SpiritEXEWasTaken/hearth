@@ -50,6 +50,10 @@ pub fn tls_acceptor(state: &State) -> Option<tokio_rustls::TlsAcceptor> {
 }
 
 /// What a TLS listener does with each request.
+/// The address of this server that a web request came in on (to warn before you stop listening there).
+#[derive(Clone, Copy, Debug)]
+pub struct LocalIp(pub Option<std::net::IpAddr>);
+
 pub type Handler = Arc<
     dyn Fn(Peer, hyper::Request<hyper::body::Incoming>) -> futures_util::future::BoxFuture<'static, Response>
         + Send
@@ -77,6 +81,7 @@ pub async fn accept_loop(
             continue; // too many connections: drop this one
         };
         let (acceptor, handler) = (acceptor.clone(), handler.clone());
+        let local_ip = tcp.local_addr().ok().map(|a| a.ip().to_canonical());
         tokio::spawn(async move {
             let _permit = permit;
             let _ = tcp.set_nodelay(true);
@@ -88,7 +93,9 @@ pub async fn accept_loop(
                 uid: None,
                 ip: Some(remote.ip().to_canonical()),
             };
-            let svc = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+            let local = LocalIp(local_ip);
+            let svc = hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
+                req.extensions_mut().insert(local);
                 let fut = handler(peer, req);
                 async move { Ok::<_, std::convert::Infallible>(fut.await) }
             });
@@ -112,6 +119,7 @@ pub async fn serve(state: State, listen: Vec<SocketAddr>) {
     };
     let app = router(state.clone());
     let limit = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    let st = state.clone();
     let handler: Handler = Arc::new(move |peer, mut req| {
         let app = app.clone();
         let state = state.clone();
@@ -149,27 +157,10 @@ pub async fn serve(state: State, listen: Vec<SocketAddr>) {
         })
     });
 
-    let mut bound = 0;
-    for addr in listen {
-        let listener = match bind(addr) {
-            Ok(l) => l,
-            Err(e) => {
-                tracing::warn!(%addr, "web UI not listening: {e}");
-                continue;
-            }
-        };
-        bound += 1;
-        tracing::info!(%addr, "web UI listening (HTTPS)");
-        tokio::spawn(accept_loop(
-            listener,
-            acceptor.clone(),
-            limit.clone(),
-            handler.clone(),
-        ));
-    }
-    if bound == 0 {
-        tracing::warn!("the web UI isn't reachable; the CLI still works");
-    }
+    st.web_listeners.set_base(listen);
+    let listeners = st.web_listeners.clone();
+    listeners.start(&st, acceptor, limit, handler).await;
+    tokio::spawn(listeners.retry_loop());
 }
 
 /// Binds with SO_REUSEADDR (quick restarts) and, for `[::]`, dual-stack where the system allows.

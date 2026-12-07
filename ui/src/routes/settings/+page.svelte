@@ -7,6 +7,7 @@
 	import Modal from '#lib/components/Modal.svelte';
 	import Icon from '#lib/components/Icon.svelte';
 	import DomainCard from '#lib/components/DomainCard.svelte';
+	import ListenCard from '#lib/components/ListenCard.svelte';
 	import NotificationsCard from '#lib/components/NotificationsCard.svelte';
 	import EventsCard from '#lib/components/EventsCard.svelte';
 	import QuietCard from '#lib/components/QuietCard.svelte';
@@ -280,6 +281,10 @@
 			</div>
 			<hr />
 			<DomainCard />
+			{#if session.isAdmin}
+				<hr />
+				<ListenCard />
+			{/if}
 		{:else}
 			<span class="muted">Loading…</span>
 		{/if}

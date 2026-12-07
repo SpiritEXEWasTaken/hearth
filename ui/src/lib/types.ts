@@ -433,3 +433,14 @@ export type AppStoreInfo = {
 		checklist: string[];
 	} | null;
 };
+
+export type ListenChoice = { ip: string; label: string; current: boolean };
+
+export type ListenView = {
+	chosen: string[] | null;
+	port: number;
+	choices: ListenChoice[];
+	listening: string[];
+	not_listening: string[];
+	pending_until: number | null;
+};

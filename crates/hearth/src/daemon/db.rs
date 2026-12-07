@@ -789,6 +789,29 @@ impl Db {
         })
     }
 
+    /// A value Hearth keeps for itself in the settings table (not one of `SETTINGS`, so
+    /// `hearth settings set` can't change it without its own checks).
+    pub fn raw_setting(&self, key: &str) -> Option<String> {
+        self.conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// Stores (or with None removes) a value kept by Hearth itself.
+    pub fn set_raw_setting(&self, key: &str, value: Option<&str>) -> Result<(), String> {
+        match value {
+            Some(v) => self.conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2",
+                params![key, v],
+            ),
+            None => self.conn.execute("DELETE FROM settings WHERE key = ?1", [key]),
+        }
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+
     pub fn setting_u64(&self, key: &str) -> u64 {
         self.setting(key).parse().unwrap_or(0)
     }

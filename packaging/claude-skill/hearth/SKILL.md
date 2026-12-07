@@ -165,6 +165,9 @@ person asks for it. Account changes need root or an admin token, and passwords a
 `--on [--port N]` (with your own domain it also gets a subdomain from its title), `--subdomain NAME`,
 `--no-subdomain`, `--off`, and `--test` to check it answers through the proxy. Use `--dry-run` first.
 
+The web UI itself listens on every address unless limited: `hearth web listen --json` shows it (read-only);
+`sudo hearth web listen --only IP,IP` / `--all` change it (ask first; `--all` is the rescue if the web UI is unreachable).
+
 ## Migrating from CasaOS
 
 `hearth migrate casaos --json` is read-only. `backup`, `adopt <app> [--fix ID]` and `undo <app>`

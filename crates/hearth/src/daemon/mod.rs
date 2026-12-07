@@ -28,6 +28,7 @@ mod tls;
 mod versions;
 mod web;
 mod web_auth;
+mod web_listen;
 
 use db::Db;
 use hearth_registry::RegistryClient;
@@ -81,6 +82,7 @@ pub struct State {
     certs: Arc<tls::CertStore>,
     web: Arc<web_auth::WebAuth>,
     proxies: Arc<proxy::Proxies>,
+    web_listeners: Arc<web_listen::WebListeners>,
     store: Arc<store::Store>,
     notifier: Arc<notify_events::Notifier>,
     /// When the domain was last read, and its base name.
@@ -153,6 +155,7 @@ pub async fn run(cfg: DaemonConfig) -> Result<(), String> {
         certs: Arc::new(tls::CertStore::new(&cfg.state_dir, &hostname)),
         web: Arc::new(web_auth::WebAuth::new(&cfg.state_dir)),
         proxies: Arc::new(proxy::Proxies::default()),
+        web_listeners: Arc::new(web_listen::WebListeners::default()),
         store: Arc::new(store::Store::new(&cfg.state_dir)),
         notifier: Arc::new(notify_events::Notifier::new(&cfg.state_dir)),
         domain_cache: Arc::new(Mutex::new((None, None))),
