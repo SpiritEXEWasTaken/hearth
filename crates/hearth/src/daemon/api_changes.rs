@@ -23,11 +23,11 @@ fn ok<T: serde::Serialize>(data: T) -> ApiResult<T> {
     Ok(Json(Envelope::success(data)))
 }
 
-fn actor(p: &Principal) -> String {
+pub(super) fn actor(p: &Principal) -> String {
     p.actor()
 }
 
-fn can_write(p: &Principal) -> Result<(), ApiError> {
+pub(super) fn can_write(p: &Principal) -> Result<(), ApiError> {
     p.require(scopes::APPS_WRITE).map_err(|_| {
         ApiError(Error::Unauthorized(
             "changing apps needs the 'apps:write' scope: create a token with `sudo hearth token create --name NAME --scope read --scope apps:write`".into(),

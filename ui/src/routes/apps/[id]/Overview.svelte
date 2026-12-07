@@ -5,6 +5,7 @@
 	import HttpsCard from './HttpsCard.svelte';
 	import StoreCard from './StoreCard.svelte';
 	import AddonsCard from './AddonsCard.svelte';
+	import NotesCard from './NotesCard.svelte';
 	import UninstallDialog from './UninstallDialog.svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -37,6 +38,8 @@
 			so it only runs through its manager.
 		</div>
 	{/if}
+
+	<NotesCard appId={app.id} {canChange} />
 
 	<div class="grid">
 		<div class="card stack">

@@ -61,6 +61,8 @@ pub fn router(state: State) -> Router {
         .route("/v1/tokens/{id}", delete(revoke_token))
         .merge(super::api_changes::routes())
         .merge(super::ports::routes())
+        .merge(super::recipes::routes())
+        .merge(super::notes::routes())
         .merge(super::release_notes::routes())
         .merge(super::system::routes())
         .merge(super::web_auth::routes())
