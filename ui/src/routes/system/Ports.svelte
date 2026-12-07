@@ -10,7 +10,7 @@
 	let error = $state('');
 	let showOther = $state(false);
 
-	const ROLE: Record<string, string> = { published: 'app port', https: 'HTTPS', 'web ui': 'Hearth web UI', redirect: 'Hearth HTTP→HTTPS' };
+	const ROLE: Record<string, string> = { published: 'app port', web: 'web page', https: 'HTTPS', 'web ui': 'Hearth web UI', redirect: 'Hearth HTTP→HTTPS' };
 	const rows = $derived((map?.ports ?? []).filter((r) => showOther || r.owners.length > 0));
 	const other = $derived((map?.ports ?? []).filter((r) => r.owners.length === 0).length);
 

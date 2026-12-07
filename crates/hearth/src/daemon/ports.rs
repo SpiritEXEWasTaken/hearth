@@ -70,6 +70,20 @@ pub fn build(claims: &[(String, u16, Owner)], open: &HashSet<(String, u16)>) -> 
         .collect()
 }
 
+/// The port of an http(s) URL (explicit, else 80/443).
+pub fn url_port(url: &str) -> Option<u16> {
+    let (scheme, rest) = url.split_once("://")?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    match host.rsplit_once(':') {
+        Some((h, p)) if !host.starts_with('[') || h.ends_with(']') => p.parse().ok(),
+        _ => match scheme {
+            "http" => Some(80),
+            "https" => Some(443),
+            _ => None,
+        },
+    }
+}
+
 pub fn routes() -> Router<State> {
     Router::new().route("/v1/ports", get(port_map))
 }
@@ -89,6 +103,16 @@ async fn port_map(AxState(st): AxState<State>, p: Principal) -> ApiResult<PortMa
     }
     let (apps, _) = super::apps::list(&st).await;
     for a in &apps {
+        if let Some(port) = a.summary.web_url.as_deref().and_then(url_port) {
+            claims.push((
+                "tcp".into(),
+                port,
+                Owner {
+                    app: a.summary.id.clone(),
+                    role: "web".into(),
+                },
+            ));
+        }
         if let Some(port) = a.summary.https_port {
             claims.push((
                 "tcp".into(),
@@ -163,6 +187,16 @@ mod tests {
         assert!(!rows[2].clash && !rows[2].open);
         assert_eq!(rows[3].owners.len(), 1);
         assert!(!rows[3].clash);
+    }
+
+    #[test]
+    fn ports_of_urls() {
+        assert_eq!(url_port("http://jarvis:8123/"), Some(8123));
+        assert_eq!(url_port("http://jarvis:8080/admin"), Some(8080));
+        assert_eq!(url_port("https://jarvis/x"), Some(443));
+        assert_eq!(url_port("http://[::1]:9000/"), Some(9000));
+        assert_eq!(url_port("http://[::1]/"), Some(80));
+        assert_eq!(url_port("nonsense"), None);
     }
 
     #[test]
