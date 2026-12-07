@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { login } from './helpers';
+import { apiAs, login } from './helpers';
 
 // Your own domain against Pebble (Let's Encrypt's test server) and its fake DNS: only when the
 // daemon was started with HEARTH_ACME_DIRECTORY etc. (ci/e2e.sh does that).
@@ -49,6 +49,22 @@ test('own domain: set up, get certificates, give an app a subdomain, open it', a
 	expect(await onPort.text()).toContain('GET /after-rename');
 
 	await card.getByRole('button', { name: 'Turn off' }).click();
+
+	// The API without a subdomain (what `hearth app https --on` sends): a new HTTPS app gets the
+	// name from its title; "" removes it and keeps HTTPS on; a name sets it.
+	const api = (body: object) => apiAs(page, 'PUT', '/v1/apps/whoami/https', body);
+	let v = await api({ enabled: true, port: 18445 });
+	expect(v.data.subdomain).toBe('whoami');
+	v = await api({ enabled: true, subdomain: '' });
+	expect(v.data.enabled).toBe(true);
+	expect(v.data.subdomain).toBeNull();
+	v = await api({ enabled: true });
+	expect(v.data.subdomain).toBeNull();
+	v = await api({ enabled: true, subdomain: 'cli-name' });
+	expect(v.data.urls[0]).toBe('https://cli-name.testhome.duckdns.org/');
+	v = await api({ enabled: false });
+	expect(v.data.enabled).toBe(false);
+
 	await page.goto('/settings');
 	await page.getByRole('button', { name: 'Remove', exact: true }).click();
 	await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click();

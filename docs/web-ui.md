@@ -59,6 +59,10 @@ Each app's HTTPS card then has a *Name* field (default: from the app's title, e.
 `https://home-assistant.<name>.duckdns.org` reaches the app on port 443, no port number needed. A name
 that no app uses shows a "No app uses this address" page.
 
+From the command line: `hearth app https <app> --on` gives the app the same default name,
+`--subdomain NAME` sets or changes it (and turns HTTPS on if it was off), and `--no-subdomain`
+removes it while keeping HTTPS on the app's port.
+
 The token is stored only on the server (`/var/lib/hearth/tls/domain.json`, readable only by Hearth)
 and is never shown again or written to logs.
 

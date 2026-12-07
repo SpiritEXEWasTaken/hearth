@@ -140,6 +140,17 @@ pub fn slug(title: &str) -> String {
     if out.is_empty() { "app".into() } else { out }
 }
 
+/// The subdomain an app gets when HTTPS is first turned on and no name was asked for: its title
+/// as a slug, when your own domain is set up and no other app uses that name yet.
+fn default_subdomain(st: &State, id: &str, title: &str, existing: &[AppHttps]) -> Option<String> {
+    st.domain_base()?;
+    let sd = slug(title);
+    (!existing
+        .iter()
+        .any(|h| h.subdomain.as_deref() == Some(sd.as_str()) && h.app != id))
+    .then_some(sd)
+}
+
 fn valid_subdomain(s: &str) -> Result<String, Error> {
     let s = s.trim().to_ascii_lowercase();
     let ok = !s.is_empty()
@@ -239,10 +250,7 @@ pub async fn turn_on(st: &State, id: &str, actor: &str) -> Result<Vec<String>, S
         return Ok(urls(st, h.port, h.subdomain.as_deref()));
     }
     let port = suggest(st).ok_or_else(|| format!("no free port between {SUGGEST_FROM} and {SUGGEST_TO}"))?;
-    let subdomain = st
-        .domain_base()
-        .map(|_| slug(&app.summary.title))
-        .filter(|sd| !sd.is_empty() && !existing.iter().any(|h| h.subdomain.as_deref() == Some(sd)));
+    let subdomain = default_subdomain(st, id, &app.summary.title, &existing);
     let h = AppHttps {
         app: id.to_string(),
         port,
@@ -319,7 +327,8 @@ struct SetBody {
     enabled: bool,
     #[serde(default)]
     port: Option<u16>,
-    /// `<subdomain>.<your domain>`; "" removes it, left out keeps it.
+    /// `<subdomain>.<your domain>`; "" removes it, left out keeps it (or, when HTTPS is being
+    /// turned on for the first time, picks one from the app's title).
     #[serde(default)]
     subdomain: Option<String>,
 }
@@ -376,7 +385,10 @@ async fn set(
             }
             Some(sd)
         }
-        None => mine.and_then(|h| h.subdomain.clone()),
+        None => match mine {
+            Some(h) => h.subdomain.clone(),
+            None => default_subdomain(&st, &id, &app.summary.title, &existing),
+        },
     };
     let h = AppHttps {
         app: id.clone(),

@@ -435,6 +435,13 @@ pub enum AppCmd {
         /// The HTTPS port (default: the first free one from 8443).
         #[arg(long, requires = "on")]
         port: Option<u16>,
+        /// With your own domain: reach the app at https://NAME.<your domain>/ (turns HTTPS on).
+        /// Default when turning on: a name made from the app's title.
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["off", "no_subdomain"])]
+        subdomain: Option<String>,
+        /// Remove the app's subdomain (keeps HTTPS on its port).
+        #[arg(long, conflicts_with = "off")]
+        no_subdomain: bool,
         /// Check that the app answers through Hearth's proxy.
         #[arg(long)]
         test: bool,

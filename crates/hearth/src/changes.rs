@@ -839,16 +839,29 @@ async fn app(c: &Client, g: &GlobalArgs, cmd: &AppCmd) -> Option<Result<ExitCode
             on,
             off,
             port,
+            subdomain,
+            no_subdomain,
             test,
         } => {
             async {
                 let path = format!("/v1/apps/{}/https", enc(app));
-                let mut v: Value = if *on || *off {
+                // A subdomain change turns HTTPS on (or keeps it on); left out, the server keeps the
+                // current name, or picks one from the title when HTTPS is new.
+                let enabled = *on || subdomain.is_some() || *no_subdomain;
+                let sub = if *no_subdomain { Some(String::new()) } else { subdomain.clone() };
+                let mut v: Value = if enabled || *off {
+                    let mut body = json!({ "enabled": enabled, "port": port });
+                    if let Some(sd) = &sub {
+                        body["subdomain"] = json!(sd);
+                    }
                     if g.dry_run {
-                        dry_out(g, &json!({ "would_set_https": app, "enabled": on, "port": port }));
+                        dry_out(
+                            g,
+                            &json!({ "would_set_https": app, "enabled": enabled, "port": port, "subdomain": sub }),
+                        );
                         return Ok(ExitCode::Ok);
                     }
-                    c.call_put(&path, json!({ "enabled": on, "port": port })).await?
+                    c.call_put(&path, body).await?
                 } else {
                     c.get(&path).await?
                 };
@@ -868,6 +881,13 @@ async fn app(c: &Client, g: &GlobalArgs, cmd: &AppCmd) -> Option<Result<ExitCode
                         );
                         for u in v["urls"].as_array().into_iter().flatten() {
                             println!("  {}", u.as_str().unwrap_or(""));
+                        }
+                        if v["subdomain"].is_null()
+                            && let Some(sd) = v["suggested_subdomain"].as_str()
+                        {
+                            println!(
+                                "No subdomain. Add one with `hearth app https {app} --subdomain {sd}`."
+                            );
                         }
                     } else if let Some(why) = v["unavailable"].as_str() {
                         println!("HTTPS is off; it can't be turned on: {why}");
