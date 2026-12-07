@@ -5,6 +5,8 @@
 	import HttpsCard from './HttpsCard.svelte';
 	import StoreCard from './StoreCard.svelte';
 	import AddonsCard from './AddonsCard.svelte';
+	import UninstallDialog from './UninstallDialog.svelte';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	let {
 		app,
@@ -12,6 +14,10 @@
 		job,
 		onchange
 	}: { app: AppDetail; canChange: boolean; job: JobRun; onchange: () => void } = $props();
+
+	// CasaOS apps and view-only apps can't be uninstalled from Hearth.
+	const canRemove = $derived(canChange && (app.kind !== 'compose' || app.managed_by === 'hearth'));
+	let uninstalling = $state(false);
 
 	function shortDigest(d: string | null | undefined) {
 		return d ? d.replace(/^sha256:/, '').slice(0, 12) : '–';
@@ -65,7 +71,7 @@
 
 		{#if app.kind === 'compose'}
 			<StoreCard {app} justInstalled={page.url.searchParams.has('installed')} />
-			{#key app.id}<AddonsCard {app} />{/key}
+			{#key app.id}<AddonsCard {app} {job} />{/key}
 		{/if}
 
 		{#if app.web_url}
@@ -164,6 +170,15 @@
 				</table>
 			</div>
 		</div>
+	{/if}
+
+	{#if canRemove}
+		<div class="card stack" data-testid="uninstall-card">
+			<h2>Uninstall</h2>
+			<p class="small muted">Remove {app.title} from this server. You'll see what happens before anything changes.</p>
+			<div><button class="danger" onclick={() => (uninstalling = true)} disabled={job.active}>Uninstall…</button></div>
+		</div>
+		<UninstallDialog id={app.id} bind:open={uninstalling} {job} ondone={() => goto('/apps')} />
 	{/if}
 </div>
 

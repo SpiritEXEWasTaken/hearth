@@ -682,6 +682,17 @@ pub enum WebCmd {
     UserRole { username: String, role: String },
     /// Remove a web UI account.
     UserRemove { username: String },
+    /// Show or change which addresses of this server the web UI listens on (needs root or an
+    /// admin token). With no option it shows them. Changes here apply at once, so
+    /// `sudo hearth web listen --all` is also the way back if you can't reach the web UI.
+    Listen {
+        /// Listen on every address (the default).
+        #[arg(long, conflicts_with = "only")]
+        all: bool,
+        /// Listen only on these addresses (comma-separated IPs of this server).
+        #[arg(long, value_delimiter = ',', value_name = "IP,...")]
+        only: Vec<String>,
+    },
 }
 
 #[derive(Debug, Args)]

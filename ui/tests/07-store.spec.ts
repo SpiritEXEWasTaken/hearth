@@ -73,15 +73,37 @@ test('install a store app with an option, then see its notes and sign-in details
 	await expect(page.getByTestId('store-card').filter({ hasText: 'Whoami' })).toContainText('Installed');
 });
 
-test('remove the store app again', async ({ page }) => {
+test('remove the add-on, then the store app, from the web UI', async ({ page }) => {
+	test.setTimeout(180_000);
 	await login(page);
-	const h = await apiAs(page, 'POST', '/v1/apps/helper/uninstall', { delete_data: true });
-	expect((await waitJob(page.request, h.data.job)).status).toBe('succeeded');
+	await page.goto('/apps/whoami-2');
+	const addons = page.getByTestId('addons-card');
+	await addons.getByRole('button', { name: 'Remove…' }).click();
+	let dialog = page.getByRole('dialog', { name: /^Uninstall helper\?$/i });
+	await expect(dialog).toContainText('stops and removes its containers');
+	await dialog.getByRole('checkbox').check();
+	// Deleting data needs the app's name typed in.
+	const go = dialog.getByRole('button', { name: 'Uninstall and delete data' });
+	await expect(go).toBeDisabled();
+	await dialog.getByLabel('Type the app name to confirm').fill('helper');
+	await go.click();
+	const jobDialog = page.getByRole('dialog', { name: /^Uninstalling helper$/i });
+	await expect(jobDialog.getByRole('status')).toHaveText('Done.', { timeout: 120_000 });
+	await jobDialog.getByRole('button', { name: 'Close' }).last().click();
+	await expect(addons.getByRole('link', { name: 'Add…' })).toBeVisible();
 	const left = await apiAs(page, 'GET', '/v1/apps/whoami-2/addons');
 	expect(left.data.installed).toEqual([]);
-	const r = await apiAs(page, 'POST', '/v1/apps/whoami-2/uninstall', { delete_data: true });
-	const job = await waitJob(page.request, r.data.job);
-	expect(job.status).toBe('succeeded');
+
+	const card = page.getByTestId('uninstall-card');
+	await card.getByRole('button', { name: 'Uninstall…' }).click();
+	dialog = page.getByRole('dialog', { name: /^Uninstall whoami\?$/i });
+	await expect(dialog).toContainText('Its data is kept');
+	await dialog.getByRole('checkbox').check();
+	await dialog.getByLabel('Type the app name to confirm').fill('whoami-2');
+	await dialog.getByRole('button', { name: 'Uninstall and delete data' }).click();
+	await page.waitForURL(/\/apps$/, { timeout: 120_000 });
+	const apps = await apiAs(page, 'GET', '/v1/apps');
+	expect(JSON.stringify(apps)).not.toContain('"whoami-2"');
 });
 
 test('the model picker offers what fits, and downloads the ticked models', async ({ page }) => {
