@@ -146,12 +146,67 @@ pub enum Command {
         #[command(subcommand)]
         cmd: Option<DoctorCmd>,
     },
+    /// Off-box backups: restic repositories on another machine or in the cloud.
+    #[command(subcommand)]
+    Offbox(OffboxCmd),
     /// Run the Hearth daemon (used by the systemd unit).
     #[command(hide = true)]
     Daemon(DaemonArgs),
     /// Run the privileged helper (used by the systemd unit).
     #[command(hide = true)]
     Helper(HelperArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum OffboxCmd {
+    /// Show the targets, the restic version and which host folders are left out.
+    Status,
+    /// Add a target: a local folder, or Backblaze B2.
+    TargetAdd {
+        #[arg(long)]
+        title: String,
+        /// `local` or `b2`.
+        #[arg(long, default_value = "local")]
+        kind: String,
+        /// Local: the repository folder. B2: `bucket` or `bucket:folder`.
+        #[arg(long)]
+        path: String,
+        /// B2: the account id (Application Key ID).
+        #[arg(long)]
+        account_id: Option<String>,
+        /// B2: read the application key from stdin (keeps it out of the shell history).
+        #[arg(long)]
+        key_stdin: bool,
+    },
+    /// Forget a target's settings and key. The repository itself is kept.
+    TargetRemove { id: String },
+    /// Create the repository if needed and list its snapshots.
+    Test { id: String },
+    /// Back up apps now (stops each one briefly). All apps unless --app is given.
+    Run {
+        /// An app id; repeat for several.
+        #[arg(long = "app")]
+        apps: Vec<String>,
+        /// Which target (needed when there is more than one).
+        #[arg(long)]
+        target: Option<String>,
+    },
+    /// List snapshots in a target's repository.
+    Snapshots {
+        #[arg(long)]
+        target: Option<String>,
+        /// Only this app.
+        #[arg(long)]
+        app: Option<String>,
+    },
+    /// Restore one app from a snapshot (current data is moved aside, not deleted).
+    Restore {
+        snapshot: String,
+        #[arg(long)]
+        app: String,
+        #[arg(long)]
+        target: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]

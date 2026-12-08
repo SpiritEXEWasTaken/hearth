@@ -3,26 +3,7 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-	plugins: [
-		sveltekit({
-			// A single-page app embedded in the hearth binary: every route loads index.html.
-			adapter: adapter({ fallback: 'index.html', strict: false }),
-			csp: {
-				mode: 'hash',
-				directives: {
-					'default-src': ['self'],
-					'script-src': ['self'],
-					'style-src': ['self', 'unsafe-inline'],
-					'img-src': ['self', 'data:'],
-					'connect-src': ['self'],
-					'font-src': ['self'],
-					'object-src': ['none'],
-					'base-uri': ['none']
-				}
-			},
-			version: { pollInterval: 0 }
-		})
-	],
+	plugins: [sveltekit()],
 	server: {
 		// `npm run dev` against a running Hearth: HEARTH_URL=https://jarvis.example.ts.net npm run dev
 		proxy: process.env.HEARTH_URL

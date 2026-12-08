@@ -725,7 +725,7 @@ async fn backup(
     let id = st
         .jobs
         .start(&st, "backup", &app, &actor(&p), move |job| async move {
-            engine::backup(&st2, &job, &app2, &b.exclude, b.stop).await
+            engine::backup(&st2, &job, &app2, &b.exclude, &[], b.stop).await
         });
     ok(json!(JobRef { job: id }))
 }

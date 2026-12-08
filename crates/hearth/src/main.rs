@@ -9,9 +9,11 @@ mod doctor_cli;
 mod fixes;
 mod helper;
 mod helper_apps;
+mod helper_offbox;
 mod helper_tls;
 mod helper_units;
 mod notify_cli;
+mod offbox_cli;
 mod render;
 mod store_cli;
 mod system_cli;
@@ -151,6 +153,7 @@ async fn run(cli: &Cli) -> Result<ExitCode, Error> {
         Command::Web(cmd) => return web_cli::run(cmd, g).await,
         Command::Notify(cmd) => return notify_cli::run(cmd, g).await,
         Command::Doctor { cmd } => return doctor_cli::run(cmd.as_ref(), g).await,
+        Command::Offbox(cmd) => return offbox_cli::run(&Client::new(&g.socket), g, cmd).await,
         Command::Daemon(a) => {
             init_logging();
             let cfg = daemon::DaemonConfig {
@@ -215,6 +218,7 @@ async fn run(cli: &Cli) -> Result<ExitCode, Error> {
                 removed_dir: a.lib_dir.join("removed"),
                 data_dir: a.lib_dir.join("data"),
                 backups_dir: a.backups_dir.clone(),
+                offbox_dir: a.lib_dir.join("offbox"),
                 ..Default::default()
             };
             helper::run(cfg).await?;

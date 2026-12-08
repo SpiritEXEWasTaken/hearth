@@ -194,6 +194,11 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
         "off",
         "install security updates every day at HH:MM (local time), or off; Hearth never reboots",
     ),
+    (
+        "offbox_exclude",
+        "[\"/DATA/Media\",\"/DATA/Gallery\",\"/DATA/AppData/immich/model-cache\"]",
+        "host folders left out of off-box backups (JSON array; media and rebuildable caches)",
+    ),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -837,6 +842,13 @@ impl Db {
             if !super::system::valid_schedule(value) {
                 return Err("security_updates must be 'off' or a time like 04:17".into());
             }
+        } else if key == "offbox_exclude" {
+            let paths: Vec<String> =
+                serde_json::from_str(value).map_err(|e| format!("offbox_exclude must be a JSON array: {e}"))?;
+            if paths.iter().any(|p| !p.starts_with('/') || p.contains("..")) {
+                return Err("offbox_exclude paths must be absolute and have no '..'".into());
+            }
+            stored = serde_json::to_string(&paths).map_err(|e| e.to_string())?;
         } else if value.parse::<u64>().is_err() {
             return Err(format!("{key} must be a whole number"));
         }

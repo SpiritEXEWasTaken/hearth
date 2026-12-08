@@ -802,6 +802,7 @@ pub async fn create_backup(
     cfg: &HelperConfig,
     app: &str,
     exclude_targets: &[String],
+    exclude_host_prefixes: &[String],
     out: &mut Out<'_>,
 ) -> Result<Value, String> {
     check_app(app)?;
@@ -834,6 +835,13 @@ pub async fn create_backup(
                         || !Path::new(&source).exists()
                         || !seen.insert(source.clone())
                     {
+                        continue;
+                    }
+                    if exclude_host_prefixes
+                        .iter()
+                        .any(|p| source == *p || source.starts_with(&format!("{p}/")))
+                    {
+                        excluded.push(format!("{svc}:{target} (host {source})"));
                         continue;
                     }
                     let is_dir = Path::new(&source).is_dir();

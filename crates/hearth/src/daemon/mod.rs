@@ -19,6 +19,7 @@ mod notes;
 mod notify;
 mod notify_events;
 mod notify_quiet;
+mod offbox;
 mod ports;
 mod proxy;
 mod recipes;

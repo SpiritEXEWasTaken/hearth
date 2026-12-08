@@ -66,6 +66,7 @@
 		{ href: '/', label: 'Home', icon: 'home' },
 		{ href: '/apps', label: 'Apps', icon: 'apps' },
 		{ href: '/store', label: 'Store', icon: 'store' },
+		{ href: '/backups', label: 'Backups', icon: 'backup' },
 		{ href: '/system', label: 'System', icon: 'shield' },
 		{ href: '/settings', label: 'Settings', icon: 'settings' }
 	];
@@ -323,7 +324,7 @@
 		}
 		.bottombar {
 			display: grid;
-			grid-template-columns: repeat(5, 1fr);
+			grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
 			position: fixed;
 			left: 0;
 			right: 0;

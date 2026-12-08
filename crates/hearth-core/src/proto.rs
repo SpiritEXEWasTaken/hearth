@@ -146,6 +146,9 @@ pub enum Request {
         app: String,
         /// Container paths to leave out (e.g. a media library).
         exclude_targets: Vec<String>,
+        /// Host paths to leave out, matched by prefix (e.g. `/DATA/Media`).
+        #[serde(default)]
+        exclude_host_prefixes: Vec<String>,
     },
     ListBackups {
         app: String,
@@ -168,6 +171,52 @@ pub enum Request {
     DumpPostgres {
         app: String,
         service: String,
+    },
+    /// Off-box backups: writes (or replaces) the root-only environment file of a target
+    /// (`RESTIC_PASSWORD`, and for B2 `B2_ACCOUNT_ID` / `B2_ACCOUNT_KEY`).
+    OffboxWriteSecret {
+        target: String,
+        values: Vec<(String, String)>,
+    },
+    /// Off-box backups: removes a target's secret file (the remote repository is kept).
+    OffboxDropSecret {
+        target: String,
+    },
+    /// Off-box backups: finds restic at a fixed path and answers `{"path","version"}`.
+    OffboxResticVersion,
+    /// Off-box backups: `restic init` (an existing repository counts as done).
+    OffboxInit {
+        target: String,
+        repo: String,
+    },
+    /// Off-box backups: uploads one local backup archive with `restic backup --stdin`.
+    OffboxBackup {
+        target: String,
+        repo: String,
+        app: String,
+        /// A backup file name as returned by `ListBackups`.
+        file: String,
+    },
+    /// Off-box backups: lists snapshots (`restic snapshots --json`).
+    OffboxSnapshots {
+        target: String,
+        repo: String,
+    },
+    /// Off-box backups: restores one archive out of a snapshot into the app's backup folder
+    /// and answers `{"file"}` (the new local backup name, ready for `RestoreBackup`).
+    OffboxRestore {
+        target: String,
+        repo: String,
+        app: String,
+        snapshot: String,
+        /// The original backup file name, from the snapshot's `hearth-file:` tag.
+        file: String,
+    },
+    /// Off-box backups: the bytes an app's backup would include, with the excluded paths.
+    OffboxScan {
+        app: String,
+        /// Host paths left out (prefix match), e.g. media libraries.
+        exclude_host_prefixes: Vec<String>,
     },
     /// Hands an app back to CasaOS: `casaos-cli app-management install -f <CasaOS's own file>`
     /// (the app's containers must be removed first). CasaOS creates them asynchronously; the
@@ -424,6 +473,43 @@ pub fn is_valid_service_name(s: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
 }
 
+/// Validates an off-box target id (it becomes a file name).
+pub fn is_valid_offbox_target(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 32
+        && s.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+/// Validates a restic repository: an absolute local path (no `..`) or `b2:<bucket>[:<prefix>]`.
+pub fn is_valid_offbox_repo(s: &str) -> bool {
+    if s.len() < 2 || s.len() > 1000 || s.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    if let Some(rest) = s.strip_prefix("b2:") {
+        let (bucket, prefix) = rest.split_once(':').unwrap_or((rest, ""));
+        let bucket_ok = (6..=63).contains(&bucket.len())
+            && bucket.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        let prefix_ok = prefix.len() <= 200
+            && !prefix.contains("..")
+            && prefix
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-/:".contains(c));
+        return bucket_ok && prefix_ok;
+    }
+    s.starts_with('/')
+        && !s.contains("..")
+        && !s.ends_with('/')
+        && s.chars().all(|c| !c.is_control() && c != '\n')
+}
+
+/// Validates a restic snapshot id: a full or short hex id, or `latest`.
+pub fn is_valid_restic_snapshot(s: &str) -> bool {
+    s == "latest"
+        || ((8..=64).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 /// Validates a backup file name (as returned by `ListBackups`).
 pub fn is_valid_backup_name(s: &str) -> bool {
     !s.is_empty()
@@ -503,6 +589,43 @@ mod tests {
         assert!(!is_valid_app_name("a/b"));
         assert!(!is_valid_app_name(".hidden"));
         assert!(!is_valid_app_name(""));
+    }
+
+    #[test]
+    fn offbox_targets() {
+        assert!(is_valid_offbox_target("external"));
+        assert!(is_valid_offbox_target("b2-cloud"));
+        assert!(!is_valid_offbox_target("../etc"));
+        assert!(!is_valid_offbox_target("External"));
+        assert!(!is_valid_offbox_target("a b"));
+        assert!(!is_valid_offbox_target(""));
+    }
+
+    #[test]
+    fn offbox_repositories() {
+        assert!(is_valid_offbox_repo("/mnt/usb/hearth"));
+        assert!(is_valid_offbox_repo("b2:hearth-backups"));
+        assert!(is_valid_offbox_repo("b2:hearth-backups:jarvis/snapshots"));
+        // Local paths must be absolute and can't climb out.
+        assert!(!is_valid_offbox_repo("relative/path"));
+        assert!(!is_valid_offbox_repo("/mnt/usb/../etc"));
+        assert!(!is_valid_offbox_repo("/mnt/usb/"));
+        // B2 bucket names are bucketed by the provider's rules.
+        assert!(!is_valid_offbox_repo("b2:ab"));
+        assert!(!is_valid_offbox_repo("b2:has_underscore"));
+        assert!(!is_valid_offbox_repo("b2:hearth-backups:../x"));
+        assert!(!is_valid_offbox_repo("s3:bucket"));
+    }
+
+    #[test]
+    fn offbox_snapshots() {
+        assert!(is_valid_restic_snapshot("latest"));
+        assert!(is_valid_restic_snapshot("0123abcd"));
+        assert!(is_valid_restic_snapshot(&"a".repeat(64)));
+        assert!(!is_valid_restic_snapshot(""));
+        assert!(!is_valid_restic_snapshot("0123abc"));
+        assert!(!is_valid_restic_snapshot("not-hex!"));
+        assert!(!is_valid_restic_snapshot("../../etc"));
     }
 }
 

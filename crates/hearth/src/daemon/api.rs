@@ -74,6 +74,7 @@ pub fn router(state: State) -> Router {
         .merge(super::notify_events::routes())
         .merge(super::notify_quiet::routes())
         .merge(super::doctor::routes())
+        .merge(super::offbox::routes())
         .with_state(state)
 }
 

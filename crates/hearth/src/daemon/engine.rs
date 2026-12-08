@@ -882,7 +882,7 @@ pub async fn update(st: &State, job: &JobHandle, app: &str, actor: &str) -> Resu
     let (compose_text, _) = read_files(st, app).await?;
     if plan.backup_first {
         job.log("a database image changes: taking a backup first");
-        backup(st, job, app, &[], true).await.map_err(|e| {
+        backup(st, job, app, &[], &[], true).await.map_err(|e| {
             JobError::failed(format!(
                 "backup before the update failed, nothing was changed: {}",
                 e.message
@@ -1105,6 +1105,7 @@ pub async fn backup(
     job: &JobHandle,
     app: &str,
     extra_exclude: &[String],
+    exclude_host_prefixes: &[String],
     stop: bool,
 ) -> Result<Value, JobError> {
     let (compose_text, _) = read_files(st, app).await?;
@@ -1122,6 +1123,7 @@ pub async fn backup(
             &Request::CreateBackup {
                 app: app.to_string(),
                 exclude_targets: exclude,
+                exclude_host_prefixes: exclude_host_prefixes.to_vec(),
             },
             move |l| j.log(format!("  {l}")),
         )

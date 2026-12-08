@@ -6,7 +6,7 @@
 //! `/var/lib/hearth/apps`); everything else is read-only. Connections are accepted only from root and from the
 //! Hearth daemon's user, checked with the kernel's peer credentials (SO_PEERCRED).
 
-use crate::{helper_apps, helper_units, sysupdate, unixhttp};
+use crate::{helper_apps, helper_offbox, helper_units, sysupdate, unixhttp};
 use hearth_core::model::DockerEndpoint;
 use hearth_core::proto::{self, LogRecord, Logs, Request, Response};
 use serde_json::Value;
@@ -38,6 +38,10 @@ pub struct HelperConfig {
     pub data_dir: PathBuf,
     pub backups_dir: PathBuf,
     pub docker_bin: PathBuf,
+    /// Off-box backups: root-only target secrets and the restic cache.
+    pub offbox_dir: PathBuf,
+    /// Off-box backups: the restic program (fixed path, never searched on PATH).
+    pub restic_bin: PathBuf,
 }
 
 impl Default for HelperConfig {
@@ -54,6 +58,8 @@ impl Default for HelperConfig {
             data_dir: "/var/lib/hearth/data".into(),
             backups_dir: "/var/backups/hearth".into(),
             docker_bin: "/usr/bin/docker".into(),
+            offbox_dir: "/var/lib/hearth/offbox".into(),
+            restic_bin: "/usr/bin/restic".into(),
         }
     }
 }
@@ -201,6 +207,19 @@ fn log_request(req: &Request, uid: u32) {
         Request::PruneBackups { app, keep } => tracing::info!(uid, app, keep, "prune backups"),
         Request::BackupCasaos => tracing::info!(uid, "back up CasaOS"),
         Request::DumpPostgres { app, service } => tracing::info!(uid, app, service, "dump postgres"),
+        Request::OffboxWriteSecret { target, .. } => tracing::info!(uid, target, "write off-box secret"),
+        Request::OffboxDropSecret { target } => tracing::info!(uid, target, "drop off-box secret"),
+        Request::OffboxInit { target, repo } => tracing::info!(uid, target, repo, "init off-box repo"),
+        Request::OffboxBackup {
+            target, repo, app, ..
+        } => tracing::info!(uid, target, repo, app, "off-box backup"),
+        Request::OffboxRestore {
+            target,
+            app,
+            snapshot,
+            ..
+        } => tracing::info!(uid, target, app, snapshot, "off-box restore"),
+        Request::OffboxScan { app, .. } => tracing::debug!(uid, app, "off-box scan"),
         Request::CasaosApply { app } => tracing::info!(uid, app, "hand back to CasaOS"),
         Request::SystemUpgrade { ids, security_only } => {
             tracing::info!(uid, ?ids, security_only, "system upgrade")
@@ -292,14 +311,42 @@ async fn handle(req: Request, cfg: &HelperConfig, out: &mut Out<'_>) -> Response
         } => helper_apps::prepare_data(cfg, &app, &dirs, owner_uid, gid),
         Request::HostFacts { paths } => helper_apps::host_facts(cfg, &paths).await,
         Request::ListFolders { path } => helper_apps::list_folders(&path),
-        Request::CreateBackup { app, exclude_targets } => {
-            helper_apps::create_backup(cfg, &app, &exclude_targets, out).await
-        }
+        Request::CreateBackup {
+            app,
+            exclude_targets,
+            exclude_host_prefixes,
+        } => helper_apps::create_backup(cfg, &app, &exclude_targets, &exclude_host_prefixes, out).await,
         Request::ListBackups { app } => helper_apps::list_backups(cfg, &app),
         Request::RestoreBackup { app, file } => helper_apps::restore_backup(cfg, &app, &file, out).await,
         Request::PruneBackups { app, keep } => helper_apps::prune_backups(cfg, &app, keep),
         Request::BackupCasaos => helper_apps::backup_casaos(cfg, out).await,
         Request::DumpPostgres { app, service } => helper_apps::dump_postgres(cfg, &app, &service, out).await,
+        Request::OffboxWriteSecret { target, values } => {
+            helper_offbox::write_secret(cfg, &target, &values)
+        }
+        Request::OffboxDropSecret { target } => helper_offbox::drop_secret(cfg, &target),
+        Request::OffboxResticVersion => helper_offbox::restic_version(cfg).await,
+        Request::OffboxInit { target, repo } => helper_offbox::init(cfg, &target, &repo, out).await,
+        Request::OffboxBackup {
+            target,
+            repo,
+            app,
+            file,
+        } => helper_offbox::backup(cfg, &target, &repo, &app, &file, out).await,
+        Request::OffboxSnapshots { target, repo } => {
+            helper_offbox::snapshots(cfg, &target, &repo).await
+        }
+        Request::OffboxRestore {
+            target,
+            repo,
+            app,
+            snapshot,
+            file,
+        } => helper_offbox::restore(cfg, &target, &repo, &app, &snapshot, &file, out).await,
+        Request::OffboxScan {
+            app,
+            exclude_host_prefixes,
+        } => helper_offbox::scan(cfg, &app, &exclude_host_prefixes, out).await,
         Request::CasaosApply { app } => helper_apps::casaos_apply(cfg, &app, out).await,
         Request::HaTrustProxy { app, dry_run } => {
             crate::helper_apps::ha_trust_proxy(cfg, &app, dry_run).await
