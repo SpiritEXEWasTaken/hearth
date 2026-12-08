@@ -5,5 +5,5 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-(cd "$root/ui" && npm ci && npm run build)
+(cd "$root/ui" && npm install --legacy-peer-deps && npm run build)
 cd "$root" && cargo build --release -p hearth
