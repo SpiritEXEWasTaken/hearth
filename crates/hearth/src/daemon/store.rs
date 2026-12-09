@@ -1795,6 +1795,22 @@ pub fn linked_entry(st: &State, app: &str, from_compose: Option<&str>) -> Option
         .or_else(|| st.with_db(|db| db.store_link(app).ok().flatten()))
 }
 
+/// A store entry for "link it?" on an app without images (a program or service): the one entry
+/// whose app name is the app's id, or whose name is its title. None when nothing or several match.
+pub fn suggest_entry_by_name(st: &State, id: &str, title: &str) -> Option<String> {
+    let found: Vec<String> = st
+        .store
+        .bundles()
+        .into_iter()
+        .filter(|b| b.entry.app_name == id || b.entry.name.eq_ignore_ascii_case(title.trim()))
+        .map(|b| b.entry.id.clone())
+        .collect();
+    match found.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
+}
+
 /// A store entry whose main image the app runs, for "link it?".
 pub fn suggest_entry(st: &State, images: &[String]) -> Option<String> {
     let names: HashSet<String> = images

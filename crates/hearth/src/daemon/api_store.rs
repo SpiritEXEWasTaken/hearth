@@ -339,7 +339,12 @@ async fn app_store(
     let bundle = entry.as_ref().and_then(|e| st.store.bundle(e)).map(|(_, b)| b);
     let suggestion = if entry.is_none() {
         let images: Vec<String> = app.summary.images.iter().map(|i| i.reference.clone()).collect();
-        store::suggest_entry(&st, &images).and_then(|sid| {
+        let found = if images.is_empty() {
+            store::suggest_entry_by_name(&st, &id, &app.summary.title)
+        } else {
+            store::suggest_entry(&st, &images)
+        };
+        found.and_then(|sid| {
             st.store.bundle(&sid).map(|(_, b)| Suggestion {
                 id: sid,
                 name: b.entry.name,

@@ -72,8 +72,8 @@
 			</dl>
 		</div>
 
+		<StoreCard {app} justInstalled={page.url.searchParams.has('installed')} />
 		{#if app.kind === 'compose'}
-			<StoreCard {app} justInstalled={page.url.searchParams.has('installed')} />
 			{#key app.id}<AddonsCard {app} {job} />{/key}
 		{/if}
 
