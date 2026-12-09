@@ -48,6 +48,8 @@
 	// snapshots and restore
 	let target = $state('');
 	let snaps = $state<Snap[]>([]);
+	let snapsLoading = $state(false);
+	let snapsLoaded = $state(false);
 	let snapsError = $state('');
 	let restoreFor = $state<Snap | null>(null);
 	let restoreOpen = $state(false);
@@ -81,7 +83,7 @@
 			return;
 		}
 		snapsError = '';
-		busy = 'snapshots';
+		snapsLoading = true;
 		try {
 			const r = await get<Snaps>(`/v1/offbox/snapshots?target=${encodeURIComponent(target)}`);
 			snaps = r.snapshots;
@@ -89,7 +91,8 @@
 			snapsError = errorText(e);
 			snaps = [];
 		} finally {
-			busy = '';
+			snapsLoading = false;
+			snapsLoaded = true;
 		}
 	}
 
@@ -263,7 +266,9 @@
 	<div class="row">
 		<div>
 			<h2>restic</h2>
-			{#if status?.restic.installed}
+			{#if !status}
+				<p class="muted">Checking…</p>
+			{:else if status.restic.installed}
 				<p class="muted small">Version {status.restic.version} · {status.restic.path}</p>
 			{:else}
 				<p class="muted">The program that makes the encrypted snapshots isn't installed yet.</p>
@@ -293,7 +298,9 @@
 		<div class="spacer"></div>
 		<button onclick={() => (addOpen = true)} disabled={!canEdit} data-testid="add-target">Add a target</button>
 	</div>
-	{#if targets.length === 0}
+	{#if !status}
+		<p class="muted">Loading…</p>
+	{:else if targets.length === 0}
 		<p class="muted">No target yet. Add a folder on another disk, or a Backblaze B2 bucket.</p>
 	{:else}
 		<ul class="targets">
@@ -329,7 +336,9 @@
 			{busy === 'scan' ? 'Measuring…' : 'Show sizes'}
 		</button>
 	</div>
-	{#if apps.length === 0}
+	{#if !status}
+		<p class="muted">Loading…</p>
+	{:else if apps.length === 0}
 		<p class="muted">There are no Docker Compose apps to back up.</p>
 	{:else}
 		<div class="row">
@@ -378,13 +387,17 @@
 				{#each targets as t (t.id)}<option value={t.id}>{t.title}</option>{/each}
 			</select>
 		{/if}
-		<button class="ghost" onclick={() => void loadSnaps()} disabled={!target || busy === 'snapshots'}>
-			{busy === 'snapshots' ? 'Loading…' : 'Refresh'}
+		<button class="ghost" onclick={() => void loadSnaps()} disabled={!target || snapsLoading}>
+			{snapsLoading ? 'Loading…' : 'Refresh'}
 		</button>
 	</div>
 	{#if snapsError}<div class="notice bad">{snapsError}</div>{/if}
-	{#if targets.length === 0}
+	{#if !status}
+		<p class="muted">Loading…</p>
+	{:else if targets.length === 0}
 		<p class="muted">Add a target to see its snapshots.</p>
+	{:else if snaps.length === 0 && (snapsLoading || !snapsLoaded)}
+		<p class="muted">Asking the target for its snapshots…</p>
 	{:else if snaps.length === 0}
 		<p class="muted">No snapshots yet.</p>
 	{:else}

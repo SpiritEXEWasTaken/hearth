@@ -227,7 +227,14 @@ fn inside_backups(cfg: &HelperConfig, app: &str, file: &str) -> Result<PathBuf, 
     Ok(canon)
 }
 
-/// `restic backup --stdin --stdin-filename hearth/apps/<app>/<file>`, fed from the local archive.
+/// The name an archive gets inside a snapshot. It must be a single path element: restic 0.18 fails
+/// with "unable to save snapshot: open /hearth" when `--stdin-filename` contains a `/`, because it
+/// then looks up the parent folders on the host.
+fn snapshot_name(app: &str, file: &str) -> String {
+    format!("hearth-{app}--{file}")
+}
+
+/// `restic backup --stdin --stdin-filename hearth-<app>--<file>`, fed from the local archive.
 pub async fn backup(
     cfg: &HelperConfig,
     target: &str,
@@ -241,7 +248,7 @@ pub async fn backup(
     let size = stdin.metadata().map(|m| m.len()).unwrap_or(0);
     out.progress(&format!("uploading {file} ({} MiB)", size / (1024 * 1024)))
         .await;
-    let repo_path = format!("hearth/apps/{app}/{file}");
+    let repo_path = snapshot_name(app, file);
     let app_tag = format!("hearth-app:{app}");
     let file_tag = format!("hearth-file:{file}");
     let mut cmd = restic_command(
@@ -324,7 +331,7 @@ pub async fn backup(
     }))
 }
 
-/// `restic dump <snapshot> hearth/apps/<app>/<file>` straight into the app's backup folder.
+/// `restic dump <snapshot> /hearth-<app>--<file>` straight into the app's backup folder.
 pub async fn restore(
     cfg: &HelperConfig,
     target: &str,
@@ -357,7 +364,7 @@ pub async fn restore(
     let stdout = fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
         .map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let repo_path = format!("hearth/apps/{app}/{file}");
+    let repo_path = format!("/{}", snapshot_name(app, file));
     let mut cmd = restic_command(cfg, target, repo, &["dump", snapshot, &repo_path])?;
     cmd.stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
