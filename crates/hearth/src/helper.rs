@@ -324,9 +324,7 @@ async fn handle(req: Request, cfg: &HelperConfig, out: &mut Out<'_>) -> Response
         Request::PruneBackups { app, keep } => helper_apps::prune_backups(cfg, &app, keep),
         Request::BackupCasaos => helper_apps::backup_casaos(cfg, out).await,
         Request::DumpPostgres { app, service } => helper_apps::dump_postgres(cfg, &app, &service, out).await,
-        Request::OffboxWriteSecret { target, values } => {
-            helper_offbox::write_secret(cfg, &target, &values)
-        }
+        Request::OffboxWriteSecret { target, values } => helper_offbox::write_secret(cfg, &target, &values),
         Request::OffboxDropSecret { target } => helper_offbox::drop_secret(cfg, &target),
         Request::OffboxResticVersion => helper_offbox::restic_version(cfg).await,
         Request::OffboxInit { target, repo } => helper_offbox::init(cfg, &target, &repo, out).await,
@@ -336,12 +334,12 @@ async fn handle(req: Request, cfg: &HelperConfig, out: &mut Out<'_>) -> Response
             app,
             file,
         } => helper_offbox::backup(cfg, &target, &repo, &app, &file, out).await,
-        Request::OffboxSnapshots { target, repo } => {
-            helper_offbox::snapshots(cfg, &target, &repo).await
-        }
-        Request::OffboxForget { target, repo, snapshot } => {
-            helper_offbox::forget(cfg, &target, &repo, &snapshot, out).await
-        }
+        Request::OffboxSnapshots { target, repo } => helper_offbox::snapshots(cfg, &target, &repo).await,
+        Request::OffboxForget {
+            target,
+            repo,
+            snapshot,
+        } => helper_offbox::forget(cfg, &target, &repo, &snapshot, out).await,
         Request::OffboxRestore {
             target,
             repo,

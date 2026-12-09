@@ -124,7 +124,10 @@ pub async fn run(c: &Client, g: &GlobalArgs, cmd: &OffboxCmd) -> Result<ExitCode
                 }
                 return Ok(ExitCode::Ok);
             }
-            confirm(g, &format!("Forget the target {id} (the repository keeps its data)"))?;
+            confirm(
+                g,
+                &format!("Forget the target {id} (the repository keeps its data)"),
+            )?;
             let v: Value = c.delete(&format!("/v1/offbox/targets/{}", enc(id))).await?;
             if g.json {
                 print_json(&v);
@@ -143,7 +146,9 @@ pub async fn run(c: &Client, g: &GlobalArgs, cmd: &OffboxCmd) -> Result<ExitCode
             if !g.json {
                 eprintln!("Checking target {id}…");
             }
-            let v: Value = c.post(&format!("/v1/offbox/targets/{}/test", enc(id)), None).await?;
+            let v: Value = c
+                .post(&format!("/v1/offbox/targets/{}/test", enc(id)), None)
+                .await?;
             if g.json {
                 print_json(&v);
             } else {
@@ -184,9 +189,7 @@ pub async fn run(c: &Client, g: &GlobalArgs, cmd: &OffboxCmd) -> Result<ExitCode
             let t = target.as_deref().unwrap_or("the target");
             confirm(
                 g,
-                &format!(
-                    "Back up to {t}? Each app stops briefly, is uploaded, then starts again"
-                ),
+                &format!("Back up to {t}? Each app stops briefly, is uploaded, then starts again"),
             )?;
             let r: JobRef = c.post("/v1/offbox/run", Some(body)).await?;
             follow(c, g, r).await
@@ -246,7 +249,9 @@ pub async fn run(c: &Client, g: &GlobalArgs, cmd: &OffboxCmd) -> Result<ExitCode
             }
             confirm(
                 g,
-                &format!("Restore {app} from snapshot {snapshot} (the app stops and its current data is moved aside)"),
+                &format!(
+                    "Restore {app} from snapshot {snapshot} (the app stops and its current data is moved aside)"
+                ),
             )?;
             let r: JobRef = c.post("/v1/offbox/restore", Some(body)).await?;
             follow(c, g, r).await
@@ -263,7 +268,9 @@ fn print_status(v: &Value) {
             restic["path"].as_str().unwrap_or("?")
         );
     } else {
-        println!("restic: not installed (install it from the Backups page or `hearth packages install restic`)");
+        println!(
+            "restic: not installed (install it from the Backups page or `hearth packages install restic`)"
+        );
     }
     let targets = v["targets"].as_array().cloned().unwrap_or_default();
     if targets.is_empty() {

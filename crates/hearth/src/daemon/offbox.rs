@@ -13,10 +13,10 @@ use super::jobs::JobError;
 use axum::extract::{Path, Query, State as AxState};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use hearth_core::Error;
 use hearth_core::model::{AppKind, JobRef, scopes};
 use hearth_core::output::Envelope;
 use hearth_core::proto::{self, Request};
-use hearth_core::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -198,7 +198,11 @@ fn slug(s: &str) -> String {
     out.chars().take(32).collect()
 }
 
-async fn add_target(AxState(st): AxState<State>, p: Principal, Json(b): Json<TargetBody>) -> ApiResult<Value> {
+async fn add_target(
+    AxState(st): AxState<State>,
+    p: Principal,
+    Json(b): Json<TargetBody>,
+) -> ApiResult<Value> {
     p.require(scopes::ADMIN)?;
     let title = b.title.trim().to_string();
     if title.is_empty() || title.len() > 80 {
@@ -211,20 +215,20 @@ async fn add_target(AxState(st): AxState<State>, p: Principal, Json(b): Json<Tar
     let path = b.path.trim().trim_end_matches('/').to_string();
     let repo = if kind == "b2" {
         if b.account_id.trim().is_empty() || b.key.trim().is_empty() {
-            return Err(Error::Usage("a B2 target needs the account id and the application key".into()).into());
+            return Err(
+                Error::Usage("a B2 target needs the account id and the application key".into()).into(),
+            );
         }
         format!("b2:{path}")
     } else {
         path.clone()
     };
     if !proto::is_valid_offbox_repo(&repo) {
-        return Err(Error::Usage(
-            if kind == "b2" {
-                "the B2 path must be 'bucket' or 'bucket:folder'".into()
-            } else {
-                "the local path must be an absolute folder (with no '..')".into()
-            },
-        )
+        return Err(Error::Usage(if kind == "b2" {
+            "the B2 path must be 'bucket' or 'bucket:folder'".into()
+        } else {
+            "the local path must be an absolute folder (with no '..')".into()
+        })
         .into());
     }
     let mut all = load_targets(&st);
@@ -268,7 +272,11 @@ async fn add_target(AxState(st): AxState<State>, p: Principal, Json(b): Json<Tar
     ok(json!({ "target": target, "password": password }))
 }
 
-async fn remove_target(AxState(st): AxState<State>, p: Principal, Path(id): Path<String>) -> ApiResult<Value> {
+async fn remove_target(
+    AxState(st): AxState<State>,
+    p: Principal,
+    Path(id): Path<String>,
+) -> ApiResult<Value> {
     p.require(scopes::ADMIN)?;
     let mut all = load_targets(&st);
     if !all.targets.iter().any(|t| t.id == id) {
@@ -280,7 +288,10 @@ async fn remove_target(AxState(st): AxState<State>, p: Principal, Path(id): Path
     }
     all.targets.retain(|t| t.id != id);
     save_targets(&st, &all).map_err(Error::Other)?;
-    let _ = st.helper.call(&Request::OffboxDropSecret { target: id.clone() }).await;
+    let _ = st
+        .helper
+        .call(&Request::OffboxDropSecret { target: id.clone() })
+        .await;
     ok(json!({ "removed": id, "repository_kept": true }))
 }
 
@@ -357,7 +368,7 @@ async fn resolve_run(
     let target = match target {
         Some(id) => find_target(st, id)?,
         None => {
-            let all = load_targets(&st).targets;
+            let all = load_targets(st).targets;
             match all.len() {
                 0 => {
                     return Err(Error::Usage(
@@ -401,13 +412,14 @@ fn start_run(
     scheduled: bool,
 ) -> String {
     let st2 = st.clone();
-    st.jobs.start(st, "offbox-backup", "offbox", actor, move |job| async move {
-        let r = run_job(&st2, &job, &target, &apps).await;
-        if scheduled {
-            record_scheduled(&st2, r.as_ref().err().map(|e| e.message.clone()));
-        }
-        r
-    })
+    st.jobs
+        .start(st, "offbox-backup", "offbox", actor, move |job| async move {
+            let r = run_job(&st2, &job, &target, &apps).await;
+            if scheduled {
+                record_scheduled(&st2, r.as_ref().err().map(|e| e.message.clone()));
+            }
+            r
+        })
 }
 
 async fn run_job(
@@ -420,7 +432,11 @@ async fn run_job(
     job.log(format!(
         "off-box backup to '{}' ({})",
         target.title,
-        if target.kind == "b2" { "Backblaze B2" } else { "local folder" }
+        if target.kind == "b2" {
+            "Backblaze B2"
+        } else {
+            "local folder"
+        }
     ));
     let excludes = exclude_paths(st);
     if !excludes.is_empty() {
@@ -456,10 +472,7 @@ async fn run_job(
             .await
             .map_err(|e| JobError::failed(format!("{app}: {e}")))?;
         let snapshot = uploaded.get("snapshot").cloned().unwrap_or(Value::Null);
-        job.log(format!(
-            "  uploaded {file} ({})",
-            render_bytes(size)
-        ));
+        job.log(format!("  uploaded {file} ({})", render_bytes(size)));
         done.push(json!({ "app": app, "file": file, "size_bytes": size, "snapshot": snapshot }));
     }
     job.log(format!(
@@ -494,7 +507,8 @@ struct SnapQuery {
 }
 
 fn tag_value(tags: &[String], prefix: &str) -> Option<String> {
-    tags.iter().find_map(|t| t.strip_prefix(prefix).map(str::to_string))
+    tags.iter()
+        .find_map(|t| t.strip_prefix(prefix).map(str::to_string))
 }
 
 fn snapshot_view(s: &Value) -> Value {
@@ -573,13 +587,11 @@ async fn restore(AxState(st): AxState<State>, p: Principal, Json(b): Json<Restor
     p.require(scopes::ADMIN)?;
     let st2 = st.clone();
     let app2 = b.app.clone();
-    let id = st.jobs.start(
-        &st,
-        "offbox-restore",
-        &b.app,
-        &p.actor(),
-        move |job| async move { restore_job(&st2, &job, &target, &app2, &b.snapshot).await },
-    );
+    let id = st
+        .jobs
+        .start(&st, "offbox-restore", &b.app, &p.actor(), move |job| async move {
+            restore_job(&st2, &job, &target, &app2, &b.snapshot).await
+        });
     ok(json!(JobRef { job: id }))
 }
 
@@ -602,7 +614,7 @@ async fn restore_job(
             std::time::Duration::from_secs(180),
         )
         .await
-        .map_err(|e| JobError::failed(e))?;
+        .map_err(JobError::failed)?;
     let snaps = list
         .as_array()
         .ok_or_else(|| JobError::failed("the repository returned no snapshot list"))?;
@@ -647,7 +659,7 @@ async fn restore_job(
             move |l| j.log(format!("  {l}")),
         )
         .await
-        .map_err(|e| JobError::failed(e))?;
+        .map_err(JobError::failed)?;
     let local = got
         .get("file")
         .and_then(Value::as_str)
@@ -673,22 +685,31 @@ async fn forget(AxState(st): AxState<State>, p: Principal, Json(b): Json<ForgetB
     }
     let target = find_target(&st, &b.target)?;
     let st2 = st.clone();
-    let id = st.jobs.start(&st, "offbox-forget", "offbox", &p.actor(), move |job| async move {
-        job.log(format!("deleting snapshot {} from '{}'", b.snapshot, target.title));
-        let j = job.clone();
-        st2.helper
-            .call_stream(
-                &Request::OffboxForget {
-                    target: target.id.clone(),
-                    repo: repo_of(&target),
-                    snapshot: b.snapshot.clone(),
-                },
-                move |l| j.log(format!("  {l}")),
-            )
-            .await
-            .map_err(|e| JobError::failed(e))?;
-        Ok(json!({ "deleted": b.snapshot }))
-    });
+    let id = st.jobs.start(
+        &st,
+        "offbox-forget",
+        "offbox",
+        &p.actor(),
+        move |job| async move {
+            job.log(format!(
+                "deleting snapshot {} from '{}'",
+                b.snapshot, target.title
+            ));
+            let j = job.clone();
+            st2.helper
+                .call_stream(
+                    &Request::OffboxForget {
+                        target: target.id.clone(),
+                        repo: repo_of(&target),
+                        snapshot: b.snapshot.clone(),
+                    },
+                    move |l| j.log(format!("  {l}")),
+                )
+                .await
+                .map_err(JobError::failed)?;
+            Ok(json!({ "deleted": b.snapshot }))
+        },
+    );
     ok(json!(JobRef { job: id }))
 }
 
@@ -925,7 +946,10 @@ fn schedule_view(st: &State) -> ScheduleView {
         .flatten()
         .and_then(|t| jiff::Timestamp::from_second(t).ok())
         .map(|t| t.to_zoned(tz.clone()).strftime("%a %Y-%m-%d %H:%M").to_string());
-    ScheduleView { schedule: s, next_local }
+    ScheduleView {
+        schedule: s,
+        next_local,
+    }
 }
 
 async fn schedule_show(AxState(st): AxState<State>, p: Principal) -> ApiResult<ScheduleView> {
@@ -982,6 +1006,7 @@ async fn schedule_set(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod schedule_tests {
     use super::*;
 
@@ -998,7 +1023,10 @@ mod schedule_tests {
         s.enabled_at = at("2026-12-08T12:00:00Z");
         assert!(!backup_due(&s, at("2026-12-09T02:59:00Z"), &tz));
         assert!(backup_due(&s, at("2026-12-09T03:05:00Z"), &tz));
-        s.last_run = Some(ScheduledRun { at: at("2026-12-09T03:05:00Z"), ..Default::default() });
+        s.last_run = Some(ScheduledRun {
+            at: at("2026-12-09T03:05:00Z"),
+            ..Default::default()
+        });
         assert!(!backup_due(&s, at("2026-12-09T20:00:00Z"), &tz));
         assert!(backup_due(&s, at("2026-12-10T03:00:30Z"), &tz));
     }

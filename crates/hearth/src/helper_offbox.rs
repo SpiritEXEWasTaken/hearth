@@ -52,7 +52,9 @@ pub fn write_secret(cfg: &HelperConfig, target: &str, values: &[(String, String)
             return Err(format!("unknown secret '{k}'"));
         }
         if v.is_empty() || v.len() > MAX_VALUE_BYTES || v.chars().any(|c| c.is_control()) {
-            return Err(format!("secret '{k}' is empty, too long or has control characters"));
+            return Err(format!(
+                "secret '{k}' is empty, too long or has control characters"
+            ));
         }
         seen.insert(k.clone(), v.clone());
     }
@@ -110,7 +112,9 @@ fn target_env(cfg: &HelperConfig, target: &str) -> Result<BTreeMap<String, Strin
     })?;
     let mut env = BTreeMap::new();
     for line in text.lines() {
-        let Some((k, v)) = line.split_once('=') else { continue };
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
         if ALLOWED_KEYS.contains(&k) && !v.is_empty() {
             env.insert(k.to_string(), v.to_string());
         }
@@ -163,7 +167,11 @@ async fn plain(cfg: &HelperConfig, target: &str, repo: &str, args: &[&str]) -> R
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     if !out.status.success() {
-        return Err(format!("restic {}: {}", args.first().copied().unwrap_or("?"), tail(&stderr)));
+        return Err(format!(
+            "restic {}: {}",
+            args.first().copied().unwrap_or("?"),
+            tail(&stderr)
+        ));
     }
     Ok(stdout)
 }
@@ -177,7 +185,10 @@ pub async fn restic_version(cfg: &HelperConfig) -> Result<Value, String> {
         .await
         .map_err(|e| format!("cannot run restic: {e}"))?;
     if !out.status.success() {
-        return Err(format!("restic version failed: {}", tail(&String::from_utf8_lossy(&out.stderr))));
+        return Err(format!(
+            "restic version failed: {}",
+            tail(&String::from_utf8_lossy(&out.stderr))
+        ));
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let version = text
@@ -237,7 +248,8 @@ fn inside_backups(cfg: &HelperConfig, app: &str, file: &str) -> Result<PathBuf, 
     let dir = cfg.backups_dir.join(app);
     let path = dir.join(file);
     let canon = fs::canonicalize(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let root = fs::canonicalize(&cfg.backups_dir).map_err(|e| format!("{}: {e}", cfg.backups_dir.display()))?;
+    let root =
+        fs::canonicalize(&cfg.backups_dir).map_err(|e| format!("{}: {e}", cfg.backups_dir.display()))?;
     if !canon.starts_with(&root) {
         return Err("backup file is outside the backup folder".into());
     }
@@ -465,10 +477,15 @@ fn dir_bytes(path: &Path, excluded: &[String]) -> u64 {
     let mut stack = vec![path.to_path_buf()];
     while let Some(p) = stack.pop() {
         let s = p.display().to_string();
-        if excluded.iter().any(|e| s == *e || s.starts_with(&format!("{e}/"))) {
+        if excluded
+            .iter()
+            .any(|e| s == *e || s.starts_with(&format!("{e}/")))
+        {
             continue;
         }
-        let Ok(meta) = fs::symlink_metadata(&p) else { continue };
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
         if meta.is_dir() {
             if let Ok(rd) = fs::read_dir(&p) {
                 for entry in rd.flatten() {

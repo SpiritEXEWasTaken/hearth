@@ -484,7 +484,9 @@ pub fn is_valid_service_name(s: &str) -> bool {
 pub fn is_valid_offbox_target(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 32
-        && s.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && s.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         && s.chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
@@ -496,8 +498,8 @@ pub fn is_valid_offbox_repo(s: &str) -> bool {
     }
     if let Some(rest) = s.strip_prefix("b2:") {
         let (bucket, prefix) = rest.split_once(':').unwrap_or((rest, ""));
-        let bucket_ok = (6..=63).contains(&bucket.len())
-            && bucket.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        let bucket_ok =
+            (6..=63).contains(&bucket.len()) && bucket.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
         let prefix_ok = prefix.len() <= 200
             && !prefix.contains("..")
             && prefix
@@ -513,8 +515,7 @@ pub fn is_valid_offbox_repo(s: &str) -> bool {
 
 /// Validates a restic snapshot id: a full or short hex id, or `latest`.
 pub fn is_valid_restic_snapshot(s: &str) -> bool {
-    s == "latest"
-        || ((8..=64).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit()))
+    s == "latest" || ((8..=64).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 /// Validates a backup file name (as returned by `ListBackups`).

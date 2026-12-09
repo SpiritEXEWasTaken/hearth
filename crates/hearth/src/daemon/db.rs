@@ -843,8 +843,8 @@ impl Db {
                 return Err("security_updates must be 'off' or a time like 04:17".into());
             }
         } else if key == "offbox_exclude" {
-            let paths: Vec<String> =
-                serde_json::from_str(value).map_err(|e| format!("offbox_exclude must be a JSON array: {e}"))?;
+            let paths: Vec<String> = serde_json::from_str(value)
+                .map_err(|e| format!("offbox_exclude must be a JSON array: {e}"))?;
             if paths.iter().any(|p| !p.starts_with('/') || p.contains("..")) {
                 return Err("offbox_exclude paths must be absolute and have no '..'".into());
             }
