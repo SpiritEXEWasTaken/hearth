@@ -133,6 +133,10 @@ pub struct Entry {
     /// Things to know after installing, shown on the app's page (plain text lines).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after_install: Vec<String>,
+    /// The app's own backup feature, if it has one (Home Assistant's Backups page, Immich's database
+    /// dumps). Shown after an off-box backup, as a second copy made the app's own way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtin_backup: Option<BuiltinBackup>,
     /// Companion apps offered at install time and later; each is its own store entry and is
     /// installed as its own app, linked to this one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -293,6 +297,15 @@ pub struct AddonSpec {
     /// Ticked when the install form opens.
     #[serde(default)]
     pub default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BuiltinBackup {
+    /// Plain-text steps, in order.
+    pub steps: Vec<String>,
+    /// The app's own page about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

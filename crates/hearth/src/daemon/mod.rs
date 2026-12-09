@@ -211,6 +211,7 @@ pub async fn run(cfg: DaemonConfig) -> Result<(), String> {
     tokio::spawn(notify_events::dispatcher(state.clone()));
     tokio::spawn(notify_events::monitor(state.clone()));
     tokio::spawn(doctor::scheduler(state.clone()));
+    tokio::spawn(offbox::scheduler(state.clone()));
     store::spawn_refresher(state.clone());
 
     if !cfg.web_listen.is_empty() {

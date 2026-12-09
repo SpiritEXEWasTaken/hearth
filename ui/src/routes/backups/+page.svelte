@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { get, post, del, errorText } from '#lib/api.ts';
+	import { get, post, put, del, errorText } from '#lib/api.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import { JobRun } from '#lib/components/jobrun.svelte.ts';
 	import { bytes } from '#lib/format.ts';
@@ -9,7 +9,28 @@
 
 	type Restic = { installed: boolean; version?: string | null; path?: string | null; error?: string | null };
 	type Target = { id: string; title: string; kind: string; path: string; created_at: number; has_secret: boolean };
-	type Status = { restic: Restic; targets: Target[]; apps: { id: string; title: string }[]; exclude: string[] };
+	type Builtin = { app_name: string; steps: string[]; docs?: string | null };
+	type OffApp = { id: string; title: string; builtin_backup?: Builtin | null };
+	type Status = { restic: Restic; targets: Target[]; apps: OffApp[]; exclude: string[] };
+	type Schedule = {
+		enabled: boolean;
+		day: string;
+		time: string;
+		target: string | null;
+		apps: string[];
+		last_run: { at: number; ok: boolean | null; error?: string } | null;
+		next_local: string | null;
+	};
+	const DAYS: [string, string][] = [
+		['daily', 'Every day'],
+		['mon', 'Mondays'],
+		['tue', 'Tuesdays'],
+		['wed', 'Wednesdays'],
+		['thu', 'Thursdays'],
+		['fri', 'Fridays'],
+		['sat', 'Saturdays'],
+		['sun', 'Sundays']
+	];
 	type Snap = {
 		id: string;
 		short_id: string;
@@ -56,6 +77,50 @@
 	let restoreApp = $state('');
 	let restoreError = $state('');
 	let forgetFor = $state<Snap | null>(null);
+	// the apps' own backups, shown after a backup
+	let builtinFor = $state<OffApp[]>([]);
+	let builtinOpen = $state(false);
+	// schedule
+	let sched = $state<Schedule | null>(null);
+	let schedDay = $state('daily');
+	let schedTime = $state('03:00');
+	let schedOnlyChosen = $state(false);
+	let schedBusy = $state(false);
+	let schedMsg = $state('');
+
+	/** "[2/5] Home Assistant (homeassistant)" lines and "  40% uploaded" from the running backup. */
+	const progress = $derived.by(() => {
+		if (!job.active || !job.title.startsWith('Backing up')) return null;
+		let n = 0,
+			total = 0,
+			name = '',
+			pct = 0,
+			stage = 'Stopping and copying';
+		for (const l of job.lines) {
+			const m = /^\[(\d+)\/(\d+)\] (.+) \([^)]*\)$/.exec(l);
+			if (m) {
+				n = +m[1];
+				total = +m[2];
+				name = m[3];
+				pct = 0;
+				stage = 'Stopping and copying';
+				continue;
+			}
+			const u = /(\d+)% uploaded/.exec(l);
+			if (u) {
+				pct = +u[1];
+				stage = 'Uploading';
+			} else if (/uploading .* MiB/.test(l)) stage = 'Uploading';
+			else if (/upload complete/.test(l)) {
+				pct = 100;
+				stage = 'Saving the snapshot';
+			}
+		}
+		if (!total) return null;
+		// Copying counts as the first half of each app, uploading as the second.
+		const part = stage === 'Stopping and copying' ? 0.1 : 0.5 + pct / 200;
+		return { n, total, name, stage, pct, value: Math.min(1, (n - 1 + part) / total) };
+	});
 	let forgetOpen = $state(false);
 
 	const apps = $derived(status?.apps ?? []);
@@ -98,7 +163,37 @@
 		}
 	}
 
-	onMount(load);
+	async function loadSchedule() {
+		try {
+			sched = await get<Schedule>('/v1/offbox/schedule');
+			schedDay = sched.day;
+			schedTime = sched.time;
+			schedOnlyChosen = sched.apps.length > 0;
+			if (sched.apps.length && apps.length) {
+				selected = Object.fromEntries(apps.map((a) => [a.id, sched!.apps.includes(a.id)]));
+			}
+		} catch {
+			sched = null;
+		}
+	}
+
+	async function saveSchedule(body: Record<string, unknown>, msg = '') {
+		schedBusy = true;
+		schedMsg = '';
+		try {
+			sched = await put<Schedule>('/v1/offbox/schedule', body);
+			schedMsg = msg;
+		} catch (e) {
+			schedMsg = errorText(e);
+		} finally {
+			schedBusy = false;
+		}
+	}
+
+	onMount(async () => {
+		await load();
+		await loadSchedule();
+	});
 
 	function toggleAll() {
 		const on = !allOn;
@@ -203,11 +298,15 @@
 			error = 'Add a target first.';
 			return;
 		}
-		const names = chosen.length ? chosen.map((a) => a.id) : undefined;
-		await job.run(`Backing up ${chosen.length || apps.length} app(s)`, () =>
-			post<{ job: string }>('/v1/offbox/run', { target: id, apps: names })
+		const picked = chosen.length ? chosen : apps;
+		const done = await job.run(`Backing up ${picked.length} app(s)`, () =>
+			post<{ job: string }>('/v1/offbox/run', { target: id, apps: picked.map((a) => a.id) })
 		);
 		await loadSnaps();
+		if (done?.status === 'succeeded') {
+			builtinFor = picked.filter((a) => a.builtin_backup);
+			builtinOpen = builtinFor.length > 0;
+		}
 	}
 
 	function askRestore(s: Snap) {
@@ -303,6 +402,22 @@
 	{/if}
 </section>
 
+{#if progress}
+	<section class="card stack" data-testid="offbox-progress">
+		<div class="row">
+			<strong>Backing up {progress.name}</strong>
+			<div class="spacer"></div>
+			<span class="muted small">app {progress.n} of {progress.total}</span>
+		</div>
+		<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(progress.value * 100)}>
+			<div style={`width: ${Math.round(progress.value * 100)}%`}></div>
+		</div>
+		<span class="muted small">
+			{progress.stage}{progress.stage === 'Uploading' && progress.pct ? ` · ${progress.pct}%` : ''} · {Math.round(progress.value * 100)}% in all
+		</span>
+	</section>
+{/if}
+
 {#if job.active || job.job || job.error}
 	<section class="card">
 		<JobPanel title={job.title} lines={job.lines} job={job.job} error={job.error} />
@@ -392,6 +507,73 @@
 			</button>
 			<span class="muted small">Each app stops briefly, is uploaded, then starts again.</span>
 		</div>
+	{/if}
+</section>
+
+<section class="card stack" data-testid="offbox-schedule">
+	<h2>Automatic backups</h2>
+	{#if !sched}
+		<p class="muted">Loading…</p>
+	{:else}
+		<label class="check">
+			<input
+				type="checkbox"
+				checked={sched.enabled}
+				disabled={schedBusy || !canEdit || targets.length === 0}
+				onchange={(e) => saveSchedule({ enabled: e.currentTarget.checked })}
+				data-testid="offbox-schedule-enabled"
+			/>
+			<span>Back up automatically</span>
+		</label>
+		<form
+			class="row wrap"
+			onsubmit={(e) => {
+				e.preventDefault();
+				void saveSchedule(
+					{
+						day: schedDay,
+						time: schedTime,
+						target: target,
+						apps: schedOnlyChosen ? chosen.map((a) => a.id) : []
+					},
+					'Schedule saved.'
+				);
+			}}
+		>
+			<label>
+				When
+				<select bind:value={schedDay} disabled={!canEdit}>
+					{#each DAYS as [id, name] (id)}<option value={id}>{name}</option>{/each}
+				</select>
+			</label>
+			<label>
+				At
+				<input type="time" bind:value={schedTime} required disabled={!canEdit} />
+			</label>
+			<label>
+				Apps
+				<select bind:value={schedOnlyChosen} disabled={!canEdit}>
+					<option value={false}>All apps (new ones too)</option>
+					<option value={true}>Only the {chosen.length} checked above</option>
+				</select>
+			</label>
+			<button class="small" type="submit" disabled={schedBusy || !canEdit || (schedOnlyChosen && chosen.length === 0)}>
+				Save
+			</button>
+		</form>
+		{#if schedMsg}<p class="small">{schedMsg}</p>{/if}
+		<p class="small" data-testid="offbox-schedule-status">
+			{#if sched.enabled && sched.next_local}
+				Next backup: <b>{sched.next_local}</b> (server time), {sched.apps.length ? `${sched.apps.length} app(s)` : 'all apps'}.
+			{:else}
+				<span class="badge">Off</span>
+			{/if}
+			{#if sched.last_run}
+				Last scheduled backup {new Date(sched.last_run.at * 1000).toLocaleString()}:
+				{#if sched.last_run.ok === null}running{:else if sched.last_run.ok}worked{:else}<span class="bad-text">failed{sched.last_run.error ? ` (${sched.last_run.error})` : ''}</span>{/if}.
+			{/if}
+		</p>
+		<p class="muted small">Apps stop briefly while they're copied, so pick a quiet time. A failed run sends a notification.</p>
 	{/if}
 </section>
 
@@ -503,6 +685,31 @@
 	{/if}
 </Modal>
 
+<Modal title="Also make the apps' own backups" bind:open={builtinOpen} wide>
+	<div class="stack" data-testid="builtin-backups">
+		<p>
+			The off-box backup is done. These apps also have a backup feature of their own: a second copy made their way is
+			easy to restore on a new server, even without Hearth.
+		</p>
+		{#each builtinFor as a (a.id)}
+			{#if a.builtin_backup}
+				<div>
+					<h3>{a.title}</h3>
+					<ol>
+						{#each a.builtin_backup.steps as step, i (i)}<li>{step}</li>{/each}
+					</ol>
+					{#if a.builtin_backup.docs}
+						<a href={a.builtin_backup.docs} target="_blank" rel="noopener noreferrer">{a.builtin_backup.app_name}'s guide</a>
+					{/if}
+				</div>
+			{/if}
+		{/each}
+	</div>
+	{#snippet actions()}
+		<button class="primary" onclick={() => (builtinOpen = false)}>Got it</button>
+	{/snippet}
+</Modal>
+
 <Modal title="Delete this snapshot?" bind:open={forgetOpen}>
 	{#if forgetFor}
 		<p>
@@ -534,6 +741,20 @@
 </Modal>
 
 <style>
+	.wrap {
+		flex-wrap: wrap;
+	}
+	.bar {
+		height: 0.6rem;
+		border-radius: 999px;
+		background: var(--line, #ddd3);
+		overflow: hidden;
+	}
+	.bar > div {
+		height: 100%;
+		background: var(--accent);
+		transition: width 0.4s ease;
+	}
 	.targets,
 	.apps,
 	.snaps {

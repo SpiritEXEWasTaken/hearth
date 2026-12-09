@@ -37,6 +37,7 @@ pub fn routes() -> Router<State> {
         .route("/v1/offbox/snapshots", get(snapshots))
         .route("/v1/offbox/restore", post(restore))
         .route("/v1/offbox/forget", post(forget))
+        .route("/v1/offbox/schedule", get(schedule_show).put(schedule_set))
         .route("/v1/offbox/scan", post(scan))
 }
 
@@ -114,6 +115,29 @@ async fn compose_apps(st: &State) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The store's notes on each app's own backup feature, by app id: from the app's store entry, or
+/// the entry whose image it runs when it isn't linked to one.
+async fn builtin_backups(st: &State) -> std::collections::HashMap<String, Value> {
+    let (apps, _) = super::apps::list(st).await;
+    let mut out = std::collections::HashMap::new();
+    for a in apps {
+        let entry = super::store::linked_entry(st, &a.summary.id, a.store_app_id.as_deref()).or_else(|| {
+            let images: Vec<String> = a.summary.images.iter().map(|i| i.reference.clone()).collect();
+            super::store::suggest_entry(st, &images)
+        });
+        let Some((_, bundle)) = entry.and_then(|e| st.store.bundle(&e)) else {
+            continue;
+        };
+        if let Some(b) = bundle.entry.builtin_backup {
+            out.insert(
+                a.summary.id.clone(),
+                json!({ "app_name": bundle.entry.name, "steps": b.steps, "docs": b.docs }),
+            );
+        }
+    }
+    out
+}
+
 // ----- status, targets -----
 
 async fn status(AxState(st): AxState<State>, p: Principal) -> ApiResult<Value> {
@@ -127,10 +151,14 @@ async fn status(AxState(st): AxState<State>, p: Principal) -> ApiResult<Value> {
         Err(e) => json!({ "installed": false, "error": e }),
     };
     let targets = load_targets(&st).targets;
+    let builtin = builtin_backups(&st).await;
     let apps: Vec<Value> = compose_apps(&st)
         .await
         .into_iter()
-        .map(|(id, title)| json!({ "id": id, "title": title }))
+        .map(|(id, title)| {
+            let b = builtin.get(&id).cloned().unwrap_or(Value::Null);
+            json!({ "id": id, "title": title, "builtin_backup": b })
+        })
         .collect();
     ok(json!({
         "restic": restic,
@@ -300,46 +328,7 @@ struct RunBody {
 
 async fn run(AxState(st): AxState<State>, p: Principal, Json(b): Json<RunBody>) -> ApiResult<Value> {
     p.require(scopes::READ)?;
-    let target = match b.target.as_deref() {
-        Some(id) => find_target(&st, id)?,
-        None => {
-            let all = load_targets(&st).targets;
-            match all.len() {
-                0 => {
-                    return Err(Error::Usage(
-                        "no backup target yet: add one on the Backups page first".into(),
-                    )
-                    .into());
-                }
-                1 => all[0].clone(),
-                _ => {
-                    return Err(Error::Usage(
-                        "more than one target: choose one (target)".into(),
-                    )
-                    .into());
-                }
-            }
-        }
-    };
-    let available = compose_apps(&st).await;
-    let selected: Vec<(String, String)> = if b.apps.is_empty() {
-        available.clone()
-    } else {
-        let mut out = Vec::new();
-        for app in &b.apps {
-            let Some((id, title)) = available.iter().find(|(id, _)| id == app) else {
-                return Err(Error::Usage(format!(
-                    "'{app}' can't be backed up off-box (only Docker Compose apps for now)"
-                ))
-                .into());
-            };
-            out.push((id.clone(), title.clone()));
-        }
-        out
-    };
-    if selected.is_empty() {
-        return Err(Error::Usage("there are no Docker Compose apps to back up".into()).into());
-    }
+    let (target, selected) = resolve_run(&st, b.target.as_deref(), &b.apps).await?;
     if b.dry_run {
         return ok(json!({
             "target": target,
@@ -354,17 +343,71 @@ async fn run(AxState(st): AxState<State>, p: Principal, Json(b): Json<RunBody>) 
             "backing up needs the 'apps:write' scope: create a token with `sudo hearth token create --name NAME --scope read --scope apps:write`".into(),
         ))
     })?;
-    let st2 = st.clone();
-    let target2 = target.clone();
-    let apps2 = selected.clone();
-    let id = st.jobs.start(
-        &st,
-        "offbox-backup",
-        "offbox",
-        &p.actor(),
-        move |job| async move { run_job(&st2, &job, &target2, &apps2).await },
-    );
+    let id = start_run(&st, target, selected, &p.actor(), false);
     ok(json!(JobRef { job: id }))
+}
+
+/// Which target and which apps a run uses: the named target (or the only one), the named apps
+/// (or every Docker Compose app).
+async fn resolve_run(
+    st: &State,
+    target: Option<&str>,
+    wanted: &[String],
+) -> Result<(Target, Vec<(String, String)>), Error> {
+    let target = match target {
+        Some(id) => find_target(st, id)?,
+        None => {
+            let all = load_targets(&st).targets;
+            match all.len() {
+                0 => {
+                    return Err(Error::Usage(
+                        "no backup target yet: add one on the Backups page first".into(),
+                    ));
+                }
+                1 => all[0].clone(),
+                _ => {
+                    return Err(Error::Usage("more than one target: choose one (target)".into()));
+                }
+            }
+        }
+    };
+    let available = compose_apps(st).await;
+    let selected: Vec<(String, String)> = if wanted.is_empty() {
+        available.clone()
+    } else {
+        let mut out = Vec::new();
+        for app in wanted {
+            let Some((id, title)) = available.iter().find(|(id, _)| id == app) else {
+                return Err(Error::Usage(format!(
+                    "'{app}' can't be backed up off-box (only Docker Compose apps for now)"
+                )));
+            };
+            out.push((id.clone(), title.clone()));
+        }
+        out
+    };
+    if selected.is_empty() {
+        return Err(Error::Usage("there are no Docker Compose apps to back up".into()));
+    }
+    Ok((target, selected))
+}
+
+/// Starts the backup job. A scheduled run records how it ended in the schedule.
+fn start_run(
+    st: &State,
+    target: Target,
+    apps: Vec<(String, String)>,
+    actor: &str,
+    scheduled: bool,
+) -> String {
+    let st2 = st.clone();
+    st.jobs.start(st, "offbox-backup", "offbox", actor, move |job| async move {
+        let r = run_job(&st2, &job, &target, &apps).await;
+        if scheduled {
+            record_scheduled(&st2, r.as_ref().err().map(|e| e.message.clone()));
+        }
+        r
+    })
 }
 
 async fn run_job(
@@ -385,8 +428,10 @@ async fn run_job(
     }
     let mut done = Vec::new();
     let mut bytes = 0u64;
-    for (app, title) in apps {
-        job.log(format!("{title} ({app}):"));
+    let total = apps.len();
+    for (i, (app, title)) in apps.iter().enumerate() {
+        // "[2/5] Home Assistant (homeassistant)": the web page reads these for its progress bar.
+        job.log(format!("[{}/{total}] {title} ({app})", i + 1));
         // The proven local backup does the stopping, the consistent DB copy and the restart.
         let local = engine::backup(st, job, app, &[], &excludes, true).await?;
         let file = local
@@ -686,4 +731,297 @@ async fn scan(AxState(st): AxState<State>, p: Principal, Json(b): Json<ScanBody>
         }
     }
     ok(json!({ "apps": out, "excluded": excludes }))
+}
+
+// ----- schedule -----
+
+/// Scheduled off-box backups, in `offbox-schedule.json`. Off until switched on.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Schedule {
+    pub enabled: bool,
+    /// `daily`, or a weekday (`sun`).
+    pub day: String,
+    /// Local time, `HH:MM`.
+    pub time: String,
+    /// The target; none means the only one.
+    #[serde(default)]
+    pub target: Option<String>,
+    /// The apps; empty means every Docker Compose app at the time of the run.
+    #[serde(default)]
+    pub apps: Vec<String>,
+    /// A moment before this doesn't count as missed.
+    #[serde(default)]
+    pub enabled_at: i64,
+    #[serde(default)]
+    pub last_run: Option<ScheduledRun>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct ScheduledRun {
+    pub at: i64,
+    /// None while it runs.
+    pub ok: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Schedule {
+            enabled: false,
+            day: "daily".into(),
+            time: "03:00".into(),
+            target: None,
+            apps: Vec::new(),
+            enabled_at: 0,
+            last_run: None,
+        }
+    }
+}
+
+fn schedule_file(st: &State) -> PathBuf {
+    st.state_dir.join("offbox-schedule.json")
+}
+
+fn load_schedule(st: &State) -> Schedule {
+    std::fs::read_to_string(schedule_file(st))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_schedule(st: &State, s: &Schedule) -> Result<(), String> {
+    let path = schedule_file(st);
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(s).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn valid_day(d: &str) -> Result<String, String> {
+    if d.trim().eq_ignore_ascii_case("daily") {
+        return Ok("daily".into());
+    }
+    super::notify_quiet::parse_day(d)
+        .map(|_| d.trim().chars().take(3).collect::<String>().to_ascii_lowercase())
+        .map_err(|e| format!("{e}, or daily"))
+}
+
+fn days_of(day: &str) -> Vec<jiff::civil::Weekday> {
+    use jiff::civil::Weekday::*;
+    if day == "daily" {
+        vec![Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday]
+    } else {
+        super::notify_quiet::parse_day(day).into_iter().collect()
+    }
+}
+
+/// The latest scheduled moment at or before `now`.
+fn last_moment(s: &Schedule, now: i64, tz: &jiff::tz::TimeZone) -> Option<i64> {
+    let hm = super::notify_quiet::parse_hm(&s.time).ok()?;
+    days_of(&s.day)
+        .into_iter()
+        .filter_map(|d| super::notify_quiet::last_due(now, tz, d, hm))
+        .max()
+}
+
+/// The first scheduled moment after `now`.
+fn next_moment(s: &Schedule, now: i64, tz: &jiff::tz::TimeZone) -> Option<i64> {
+    let hm = super::notify_quiet::parse_hm(&s.time).ok()?;
+    days_of(&s.day)
+        .into_iter()
+        .filter_map(|d| super::notify_quiet::next_due(now, tz, d, hm))
+        .min()
+}
+
+/// A scheduled backup is wanted now: once per scheduled moment, never for one before it was
+/// switched on, and not when the daemon was down for more than a day past it.
+pub fn backup_due(s: &Schedule, now: i64, tz: &jiff::tz::TimeZone) -> bool {
+    if !s.enabled {
+        return false;
+    }
+    let last = s.last_run.as_ref().map(|l| l.at).unwrap_or(0);
+    last_moment(s, now, tz).is_some_and(|due| due > last && due > s.enabled_at && now - due <= 24 * 3600)
+}
+
+fn record_scheduled(st: &State, error: Option<String>) {
+    let mut s = load_schedule(st);
+    let at = s.last_run.as_ref().map(|l| l.at).unwrap_or_else(now);
+    s.last_run = Some(ScheduledRun {
+        at,
+        ok: Some(error.is_none()),
+        error,
+    });
+    if let Err(e) = save_schedule(st, &s) {
+        tracing::warn!("off-box schedule result not saved: {e}");
+    }
+}
+
+/// Checked every half minute: starts the scheduled backup when it is due and no other change runs.
+pub async fn scheduler(st: State) {
+    tokio::time::sleep(std::time::Duration::from_secs(150)).await;
+    loop {
+        let s = load_schedule(&st);
+        let busy = st
+            .jobs
+            .list()
+            .iter()
+            .any(|j| j.status == hearth_core::model::JobStatus::Running);
+        if !busy && backup_due(&s, now(), &super::notify_quiet::host_tz()) {
+            let mut s2 = s.clone();
+            s2.last_run = Some(ScheduledRun {
+                at: now(),
+                ok: None,
+                error: None,
+            });
+            let _ = save_schedule(&st, &s2);
+            // Apps removed since the schedule was saved are skipped, not an error.
+            let available: Vec<String> = compose_apps(&st).await.into_iter().map(|(id, _)| id).collect();
+            let apps: Vec<String> = s.apps.iter().filter(|a| available.contains(a)).cloned().collect();
+            let started = if !s.apps.is_empty() && apps.is_empty() {
+                Err("none of the scheduled apps are installed any more".to_string())
+            } else {
+                resolve_run(&st, s.target.as_deref(), &apps)
+                    .await
+                    .map_err(|e| e.to_string())
+            };
+            match started {
+                Ok((target, selected)) => {
+                    tracing::info!(target = %target.id, apps = selected.len(), "scheduled off-box backup");
+                    start_run(&st, target, selected, "schedule", true);
+                }
+                Err(e) => {
+                    tracing::warn!("scheduled off-box backup not started: {e}");
+                    record_scheduled(&st, Some(e.clone()));
+                    st.notifier.emit(
+                        "backup_failed",
+                        super::notify_events::msg(
+                            super::notify::Level::Failed,
+                            "Scheduled off-box backup didn't start".to_string(),
+                            vec![e],
+                            super::notify_events::link(&st, "/backups"),
+                        ),
+                    );
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+    }
+}
+
+#[derive(Serialize)]
+struct ScheduleView {
+    #[serde(flatten)]
+    schedule: Schedule,
+    next_local: Option<String>,
+}
+
+fn schedule_view(st: &State) -> ScheduleView {
+    let s = load_schedule(st);
+    let tz = super::notify_quiet::host_tz();
+    let next_local = s
+        .enabled
+        .then(|| next_moment(&s, now(), &tz))
+        .flatten()
+        .and_then(|t| jiff::Timestamp::from_second(t).ok())
+        .map(|t| t.to_zoned(tz.clone()).strftime("%a %Y-%m-%d %H:%M").to_string());
+    ScheduleView { schedule: s, next_local }
+}
+
+async fn schedule_show(AxState(st): AxState<State>, p: Principal) -> ApiResult<ScheduleView> {
+    p.require(scopes::READ)?;
+    ok(schedule_view(&st))
+}
+
+#[derive(Deserialize)]
+struct ScheduleBody {
+    enabled: Option<bool>,
+    day: Option<String>,
+    time: Option<String>,
+    /// An empty string means "the only target".
+    target: Option<String>,
+    apps: Option<Vec<String>>,
+}
+
+async fn schedule_set(
+    AxState(st): AxState<State>,
+    p: Principal,
+    Json(b): Json<ScheduleBody>,
+) -> ApiResult<ScheduleView> {
+    p.require(scopes::ADMIN)?;
+    let mut s = load_schedule(&st);
+    if let Some(d) = &b.day {
+        s.day = valid_day(d).map_err(Error::Usage)?;
+    }
+    if let Some(t) = &b.time {
+        s.time = super::notify_quiet::fmt_hm(super::notify_quiet::parse_hm(t).map_err(Error::Usage)?);
+    }
+    if let Some(t) = &b.target {
+        s.target = if t.is_empty() {
+            None
+        } else {
+            Some(find_target(&st, t)?.id)
+        };
+    }
+    if let Some(apps) = b.apps {
+        let available: Vec<String> = compose_apps(&st).await.into_iter().map(|(id, _)| id).collect();
+        if let Some(bad) = apps.iter().find(|a| !available.contains(a)) {
+            return Err(Error::Usage(format!("'{bad}' can't be backed up off-box")).into());
+        }
+        s.apps = apps;
+    }
+    if let Some(e) = b.enabled {
+        if e && !s.enabled {
+            s.enabled_at = now();
+        }
+        s.enabled = e;
+    }
+    save_schedule(&st, &s).map_err(Error::Other)?;
+    tracing::info!(enabled = s.enabled, day = %s.day, time = %s.time, apps = s.apps.len(), by = %p.actor(), "off-box schedule changed");
+    ok(schedule_view(&st))
+}
+
+#[cfg(test)]
+mod schedule_tests {
+    use super::*;
+
+    fn at(s: &str) -> i64 {
+        s.parse::<jiff::Timestamp>().unwrap().as_second()
+    }
+
+    #[test]
+    fn daily_runs_once_per_day_and_never_by_default() {
+        let tz = jiff::tz::TimeZone::UTC;
+        let mut s = Schedule::default();
+        assert!(!backup_due(&s, at("2026-12-09T03:05:00Z"), &tz));
+        s.enabled = true;
+        s.enabled_at = at("2026-12-08T12:00:00Z");
+        assert!(!backup_due(&s, at("2026-12-09T02:59:00Z"), &tz));
+        assert!(backup_due(&s, at("2026-12-09T03:05:00Z"), &tz));
+        s.last_run = Some(ScheduledRun { at: at("2026-12-09T03:05:00Z"), ..Default::default() });
+        assert!(!backup_due(&s, at("2026-12-09T20:00:00Z"), &tz));
+        assert!(backup_due(&s, at("2026-12-10T03:00:30Z"), &tz));
+    }
+
+    #[test]
+    fn weekly_waits_for_its_day_and_skips_moments_before_switching_on() {
+        let tz = jiff::tz::TimeZone::UTC;
+        let s = Schedule {
+            enabled: true,
+            day: "sun".into(),
+            time: "04:00".into(),
+            enabled_at: at("2026-12-13T05:00:00Z"), // a Sunday, after 04:00
+            ..Default::default()
+        };
+        assert!(!backup_due(&s, at("2026-12-13T06:00:00Z"), &tz));
+        assert!(!backup_due(&s, at("2026-12-16T04:30:00Z"), &tz));
+        assert!(backup_due(&s, at("2026-12-20T04:30:00Z"), &tz));
+    }
+
+    #[test]
+    fn days_are_checked() {
+        assert_eq!(valid_day("Daily").unwrap(), "daily");
+        assert_eq!(valid_day("sunday").unwrap(), "sun");
+        assert!(valid_day("someday").is_err());
+    }
 }

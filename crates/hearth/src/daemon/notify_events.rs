@@ -693,6 +693,12 @@ fn job_message(job: &Job) -> Option<(&'static str, Level, String, Vec<String>)> 
                 what("Open Hearth → Updates to see what happened."),
             ],
         )),
+        ("offbox-backup", JobStatus::Failed) => Some((
+            "backup_failed",
+            Level::Failed,
+            "Off-box backup failed".to_string(),
+            vec![reason.unwrap_or_default(), what("Open Hearth → Backups to try again.")],
+        )),
         ("backup", JobStatus::Failed) => Some((
             "backup_failed",
             Level::Failed,
