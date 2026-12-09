@@ -219,6 +219,9 @@ fn log_request(req: &Request, uid: u32) {
             snapshot,
             ..
         } => tracing::info!(uid, target, app, snapshot, "off-box restore"),
+        Request::OffboxForget { target, snapshot, .. } => {
+            tracing::info!(uid, target, snapshot, "off-box forget snapshot")
+        }
         Request::OffboxScan { app, .. } => tracing::debug!(uid, app, "off-box scan"),
         Request::CasaosApply { app } => tracing::info!(uid, app, "hand back to CasaOS"),
         Request::SystemUpgrade { ids, security_only } => {
@@ -335,6 +338,9 @@ async fn handle(req: Request, cfg: &HelperConfig, out: &mut Out<'_>) -> Response
         } => helper_offbox::backup(cfg, &target, &repo, &app, &file, out).await,
         Request::OffboxSnapshots { target, repo } => {
             helper_offbox::snapshots(cfg, &target, &repo).await
+        }
+        Request::OffboxForget { target, repo, snapshot } => {
+            helper_offbox::forget(cfg, &target, &repo, &snapshot, out).await
         }
         Request::OffboxRestore {
             target,

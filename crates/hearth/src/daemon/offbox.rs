@@ -36,6 +36,7 @@ pub fn routes() -> Router<State> {
         .route("/v1/offbox/run", post(run))
         .route("/v1/offbox/snapshots", get(snapshots))
         .route("/v1/offbox/restore", post(restore))
+        .route("/v1/offbox/forget", post(forget))
         .route("/v1/offbox/scan", post(scan))
 }
 
@@ -610,6 +611,40 @@ async fn restore_job(
     job.log(format!("restoring {app} from the downloaded archive"));
     let result = engine::restore(st, job, app, &local).await?;
     Ok(json!({ "app": app, "snapshot": full_id, "restored": result }))
+}
+
+// ----- delete a snapshot -----
+
+#[derive(Deserialize)]
+struct ForgetBody {
+    target: String,
+    snapshot: String,
+}
+
+async fn forget(AxState(st): AxState<State>, p: Principal, Json(b): Json<ForgetBody>) -> ApiResult<Value> {
+    p.require(scopes::ADMIN)?;
+    if b.snapshot == "latest" || !proto::is_valid_restic_snapshot(&b.snapshot) {
+        return Err(Error::Usage("invalid snapshot id".into()).into());
+    }
+    let target = find_target(&st, &b.target)?;
+    let st2 = st.clone();
+    let id = st.jobs.start(&st, "offbox-forget", "offbox", &p.actor(), move |job| async move {
+        job.log(format!("deleting snapshot {} from '{}'", b.snapshot, target.title));
+        let j = job.clone();
+        st2.helper
+            .call_stream(
+                &Request::OffboxForget {
+                    target: target.id.clone(),
+                    repo: repo_of(&target),
+                    snapshot: b.snapshot.clone(),
+                },
+                move |l| j.log(format!("  {l}")),
+            )
+            .await
+            .map_err(|e| JobError::failed(e))?;
+        Ok(json!({ "deleted": b.snapshot }))
+    });
+    ok(json!(JobRef { job: id }))
 }
 
 // ----- sizes -----

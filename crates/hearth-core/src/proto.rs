@@ -212,6 +212,13 @@ pub enum Request {
         /// The original backup file name, from the snapshot's `hearth-file:` tag.
         file: String,
     },
+    /// Off-box backups: deletes one snapshot and frees its space (`restic forget <id> --prune`).
+    OffboxForget {
+        target: String,
+        repo: String,
+        /// A full or short snapshot id (never `latest`).
+        snapshot: String,
+    },
     /// Off-box backups: the bytes an app's backup would include, with the excluded paths.
     OffboxScan {
         app: String,

@@ -210,6 +210,23 @@ pub async fn snapshots(cfg: &HelperConfig, target: &str, repo: &str) -> Result<V
     Ok(v)
 }
 
+/// `restic forget <snapshot> --prune`: removes one snapshot and the data only it used.
+pub async fn forget(
+    cfg: &HelperConfig,
+    target: &str,
+    repo: &str,
+    snapshot: &str,
+    out: &mut Out<'_>,
+) -> Result<Value, String> {
+    if snapshot == "latest" || !proto::is_valid_restic_snapshot(snapshot) {
+        return Err("invalid snapshot id".into());
+    }
+    out.progress(&format!("deleting snapshot {snapshot} and freeing its space"))
+        .await;
+    plain(cfg, target, repo, &["forget", snapshot, "--prune"]).await?;
+    Ok(json!({ "deleted": snapshot }))
+}
+
 fn inside_backups(cfg: &HelperConfig, app: &str, file: &str) -> Result<PathBuf, String> {
     if !proto::is_valid_hearth_app_name(app) {
         return Err("invalid app name".into());

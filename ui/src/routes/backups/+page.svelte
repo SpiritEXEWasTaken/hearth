@@ -55,6 +55,8 @@
 	let restoreOpen = $state(false);
 	let restoreApp = $state('');
 	let restoreError = $state('');
+	let forgetFor = $state<Snap | null>(null);
+	let forgetOpen = $state(false);
 
 	const apps = $derived(status?.apps ?? []);
 	const targets = $derived(status?.targets ?? []);
@@ -226,6 +228,21 @@
 			})
 		);
 		restoreOpen = false;
+	}
+
+	function askForget(s: Snap) {
+		forgetFor = s;
+		forgetOpen = true;
+	}
+
+	async function forgetSnap() {
+		const s = forgetFor;
+		if (!s) return;
+		forgetOpen = false;
+		await job.run(`Deleting snapshot ${s.short_id}`, () =>
+			post<{ job: string }>('/v1/offbox/forget', { target, snapshot: s.id })
+		);
+		await loadSnaps();
 	}
 
 	async function installRestic() {
@@ -412,6 +429,9 @@
 					<button onclick={() => askRestore(s)} disabled={job.active || !canEdit || !s.app} data-testid={`restore-${s.short_id}`}>
 						Restore
 					</button>
+					<button class="ghost danger" onclick={() => askForget(s)} disabled={job.active || !canEdit} data-testid={`forget-${s.short_id}`}>
+						Delete
+					</button>
 				</li>
 			{/each}
 		</ul>
@@ -481,6 +501,19 @@
 			</div>
 		</div>
 	{/if}
+</Modal>
+
+<Modal title="Delete this snapshot?" bind:open={forgetOpen}>
+	{#if forgetFor}
+		<p>
+			Snapshot <strong>{forgetFor.short_id}</strong> of <strong>{forgetFor.app ?? 'an unknown app'}</strong> from
+			{when(forgetFor.time)} will be deleted from the target for good. Other snapshots aren't affected.
+		</p>
+	{/if}
+	{#snippet actions()}
+		<button onclick={() => (forgetOpen = false)}>Cancel</button>
+		<button class="danger" onclick={forgetSnap} disabled={job.active} data-testid="forget-confirm">Delete it</button>
+	{/snippet}
 </Modal>
 
 <Modal title="Restore this snapshot?" bind:open={restoreOpen} wide>
