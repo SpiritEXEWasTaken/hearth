@@ -17,7 +17,7 @@
 		try {
 			session.set(await post<Me>('/v1/auth/login', { username, password }));
 			const next = page.url.searchParams.get('next');
-			await goto(next && next.startsWith('/') && !next.startsWith('//') ? next : '/', { replace: true });
+			await goto(next && next.startsWith('/') && !next.startsWith('//') ? next : '/', { replaceState: true });
 		} catch (err) {
 			error = errorText(err);
 			password = '';

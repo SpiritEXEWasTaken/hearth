@@ -16,7 +16,7 @@
 		(['packages', 'doctor', 'ports', 'recipes'] as const).find((t) => t === page.url.searchParams.get('tab')) ?? 'updates'
 	);
 	function setTab(t: string) {
-		goto(t === 'updates' ? '/system' : `/system?tab=${t}`, { replace: true, reset: false });
+		goto(t === 'updates' ? '/system' : `/system?tab=${t}`, { replaceState: true, noScroll: true, keepFocus: true });
 	}
 </script>
 

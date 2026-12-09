@@ -22,17 +22,17 @@
 			session.hostname = s.hostname;
 			if (s.needed) {
 				session.set(null);
-				if (page.url.pathname !== '/setup') await goto('/setup', { replace: true });
+				if (page.url.pathname !== '/setup') await goto('/setup', { replaceState: true });
 				return;
 			}
 			try {
 				session.set(await get<Me>('/v1/auth/me'));
-				if (isPublic) await goto('/', { replace: true });
+				if (isPublic) await goto('/', { replaceState: true });
 			} catch {
 				session.set(null);
 				if (!isPublic || page.url.pathname === '/setup') {
 					const next = page.url.pathname === '/' || isPublic ? '' : `?next=${encodeURIComponent(page.url.pathname + page.url.search)}`;
-					await goto(`/login${next}`, { replace: true });
+					await goto(`/login${next}`, { replaceState: true });
 				}
 			}
 		} catch (e) {

@@ -59,7 +59,7 @@
 		if (t === 'overview') q.delete('tab');
 		else q.set('tab', t);
 		const search = q.toString();
-		goto(page.url.pathname + (search ? `?${search}` : ''), { replace: true, reset: false });
+		goto(page.url.pathname + (search ? `?${search}` : ''), { replaceState: true, noScroll: true, keepFocus: true });
 	}
 
 	async function action(kind: 'start' | 'stop' | 'restart') {

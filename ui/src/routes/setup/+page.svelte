@@ -21,7 +21,7 @@
 		busy = true;
 		try {
 			session.set(await post<Me>('/v1/setup', { code, username, password }));
-			await goto('/', { replace: true });
+			await goto('/', { replaceState: true });
 		} catch (err) {
 			error = errorText(err);
 		} finally {
