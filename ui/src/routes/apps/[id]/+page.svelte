@@ -98,7 +98,7 @@
 			{#if url}
 				<a class="btn primary" href={url} target="_blank" rel="noopener noreferrer"><Icon name="external" size={18} /> Open</a>
 			{/if}
-			{#if canChange && app.kind !== 'link'}
+			{#if canChange && app.kind !== 'link' && !(app.kind === 'native' && !app.unit)}
 				{#if app.state === 'stopped'}
 					<button onclick={() => action('start')} disabled={job.active}><Icon name="play" size={16} /> Start</button>
 				{:else}

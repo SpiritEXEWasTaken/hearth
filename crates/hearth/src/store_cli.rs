@@ -169,6 +169,32 @@ fn print_checks(plan: &Value) {
 
 fn print_plan(plan: &Value) {
     println!("Install as: {}", s(plan, "name"));
+    // A program (no Docker): the user, what it contacts and each step.
+    if s(plan, "kind") == "native" {
+        println!("User:       {}", s(plan, "user"));
+        if let Some(t) = plan.get("integrity").and_then(Value::as_str) {
+            println!("Checks:     {t}");
+        }
+        let steps: Vec<&str> = plan
+            .get("steps")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        for (i, st) in steps.iter().enumerate() {
+            println!("Step {:>2}:    {st}", i + 1);
+        }
+        if let Some(svc) = plan.get("service").filter(|v| !v.is_null()) {
+            println!("Service:    {}: {}", s(svc, "title"), s(svc, "description"));
+        }
+        if let Some(r) = plan.get("remove").and_then(Value::as_array)
+            && !r.is_empty()
+        {
+            let paths: Vec<&str> = r.iter().filter_map(Value::as_str).collect();
+            println!("On removal: {}", paths.join(", "));
+        }
+    }
     if let Some(a) = plan.get("answers").and_then(Value::as_object)
         && !a.is_empty()
     {
@@ -368,6 +394,9 @@ pub async fn run(c: &Client, g: &GlobalArgs, cmd: &StoreCmd) -> Result<ExitCode,
             no_addons,
             parent,
             answers,
+            user,
+            service,
+            no_service,
         } => {
             let id = resolve_id(c, app).await?;
             let port_map: Map<String, Value> = kv(ports, "--port")?
@@ -405,6 +434,14 @@ pub async fn run(c: &Client, g: &GlobalArgs, cmd: &StoreCmd) -> Result<ExitCode,
             }
             if let Some(p) = parent {
                 body["parent"] = json!(p);
+            }
+            if let Some(u) = user {
+                body["user"] = json!(u);
+            }
+            if *service {
+                body["service"] = json!(true);
+            } else if *no_service {
+                body["service"] = json!(false);
             }
             let path = format!("/v1/store/apps/{}/install", enc(&id));
             let mut dry = body.clone();

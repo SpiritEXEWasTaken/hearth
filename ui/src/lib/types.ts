@@ -349,13 +349,31 @@ export type StoreEntry = {
 	options?: StoreOption[];
 	after_install?: string[];
 	requirements: { ram_mb: number; data_mb: number; architectures: string[]; host_network: boolean };
+	/** `compose` (a Docker app) or `native` (a program installed for one Linux user). */
+	kind?: 'compose' | 'native';
 };
 
 export type StoreCheck = { level: 'ok' | 'info' | 'warn' | 'error'; topic: string; message: string };
 
+export type NativeServiceView = { title: string; description: string; default: boolean };
+
 export type InstallPlan = {
 	entry: string;
+	/** `compose`, or `native` for a program installed into a person's home folder. */
+	kind?: 'compose' | 'native';
 	name: string;
+	/** Native: the Linux user the program is installed for, and the users to pick from. */
+	user?: string | null;
+	users?: string[];
+	/** Native: what each step does, in plain words. */
+	steps?: string[];
+	/** Native: how the download is checked, in plain words. */
+	integrity?: string | null;
+	/** Native: files and folders uninstall removes. */
+	remove?: string[];
+	/** Native: the optional program kept running as a service. */
+	service?: NativeServiceView | null;
+	notice?: string | null;
 	answers: Record<string, string>;
 	options: { id: string; value: string; unavailable: Record<string, string> }[];
 	variants: string[];

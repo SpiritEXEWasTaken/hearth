@@ -222,10 +222,18 @@ async fn uninstall(
         can_write(&p)?;
         let st2 = st.clone();
         let app2 = app.clone();
+        // A program installed from the store also removes its own files (the entry's `remove`
+        // paths); a plain native or service app only leaves Hearth's list.
         let id = st
             .jobs
             .start(&st, "uninstall", &app, &actor(&p), move |job| async move {
-                super::kinds::remove(&st2, &job, &app2, &d).await
+                if d.kind == hearth_core::model::AppKind::Native
+                    && d.remove_paths.as_ref().is_some_and(|p| !p.is_empty())
+                {
+                    super::store::uninstall_native(&st2, &job, &app2, &d).await
+                } else {
+                    super::kinds::remove(&st2, &job, &app2, &d).await
+                }
             });
         return ok(json!(JobRef { job: id }));
     }
@@ -659,6 +667,22 @@ async fn update(
     Json(b): Json<DryRun>,
 ) -> ApiResult<Value> {
     p.require(scopes::READ)?;
+    // A program from the store updates by running the entry's own update steps.
+    if let Some(d) = super::kinds::find(&st, &app).await
+        && d.kind == hearth_core::model::AppKind::Native
+    {
+        if b.dry_run {
+            return ok(json!({ "would_update": app, "kind": "native" }));
+        }
+        can_write(&p)?;
+        let (st2, app2, who) = (st.clone(), app.clone(), actor(&p));
+        let id = st
+            .jobs
+            .start(&st, "update", &app, &actor(&p), move |job| async move {
+                super::store::update_native(&st2, &job, &app2, &who).await
+            });
+        return ok(json!(JobRef { job: id }));
+    }
     engine::require_hearth_app(&st, &app).await?;
     if b.dry_run {
         let plan: UpdatePlan = engine::plan_update(&st, &app).await?;

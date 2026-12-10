@@ -15,10 +15,11 @@ use super::State;
 use super::db::SetupStatus;
 use super::engine::{self, InstallRequest};
 use super::jobs::{JobError, JobHandle};
-use hearth_core::proto::{self, DataDirRequest, Request};
+use hearth_core::model::{AppDefinition, AppKind};
+use hearth_core::proto::{self, DataDirRequest, NativeStep, Request};
 use hearth_store::catalog::{self, Bundle, ImageInfo, Index, IndexApp};
 use hearth_store::lint::{find_vars, images_of};
-use hearth_store::model::{Entry, HttpsNeed, OptionKind};
+use hearth_store::model::{Entry, EntryKind, HttpsNeed, OptionKind, Step};
 use hearth_store::resolve::{self, Hardware};
 use hearth_store::setup::{Library, Setup};
 use serde::{Deserialize, Serialize};
@@ -413,6 +414,12 @@ pub struct Answers {
     /// Answers to the entry's guided setup.
     #[serde(default)]
     pub setup: SetupAnswers,
+    /// Native: the Linux user the program is installed for (default: the first real user).
+    #[serde(default)]
+    pub user: Option<String>,
+    /// Native: also keep the entry's optional program running as the user's service.
+    #[serde(default)]
+    pub service: Option<bool>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -501,6 +508,14 @@ pub struct AddonView {
     pub problems: Vec<String>,
 }
 
+/// The optional user service of a native entry, as the install form shows it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ServiceView {
+    pub title: String,
+    pub description: String,
+    pub default: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Check {
     /// `ok`, `info`, `warn` or `error` (errors block the install).
@@ -532,7 +547,23 @@ pub struct OptionView {
 #[derive(Debug, Clone, Serialize)]
 pub struct InstallPlan {
     pub entry: String,
+    /// `compose` (a Docker app) or `native` (a program in a person's home folder).
+    pub kind: String,
     pub name: String,
+    /// Native: the Linux user the program is installed for.
+    pub user: Option<String>,
+    /// Native: the real users the install form can pick from.
+    pub users: Vec<String>,
+    /// Native: what each step does, in plain words (shown before installing).
+    pub steps: Vec<String>,
+    /// Native: how the download is checked, in plain words.
+    pub integrity: Option<String>,
+    /// Native: the files and folders uninstall removes.
+    pub remove: Vec<String>,
+    /// Native: the optional service the install form offers.
+    pub service: Option<ServiceView>,
+    /// Shown before installing and on the app's page (the entry's `notice`).
+    pub notice: Option<String>,
     pub answers: BTreeMap<String, String>,
     pub options: Vec<OptionView>,
     pub variants: Vec<String>,
@@ -597,6 +628,9 @@ async fn port_owners(st: &State) -> HashMap<(String, u16), String> {
 
 /// Plans an install, including the host checks of the chosen add-ons.
 pub async fn plan(st: &State, id: &str, a: &Answers) -> Result<InstallPlan, String> {
+    if is_native(st, id) {
+        return plan_native(st, id, a).await;
+    }
     let mut p = plan_one(st, id, a).await?;
     let (_, bundle) = st
         .store
@@ -1239,7 +1273,15 @@ async fn plan_one(st: &State, id: &str, a: &Answers) -> Result<InstallPlan, Stri
     let ok = checks.iter().all(|c| c.level != "error");
     Ok(InstallPlan {
         entry: id.to_string(),
+        kind: "compose".into(),
         name,
+        user: None,
+        users: Vec::new(),
+        steps: Vec::new(),
+        integrity: None,
+        remove: Vec::new(),
+        service: None,
+        notice: e.notice.clone(),
         answers: r.answers,
         options,
         variants: r.variants,
@@ -1256,6 +1298,275 @@ async fn plan_one(st: &State, id: &str, a: &Answers) -> Result<InstallPlan, Stri
         web_port,
         env,
         generate,
+    })
+}
+
+// ----- native entries: a program installed into one person's home folder -----
+
+fn is_native(st: &State, id: &str) -> bool {
+    st.store
+        .bundle(id)
+        .is_some_and(|(_, b)| b.entry.kind == EntryKind::Native)
+}
+
+/// The real users on this host (uid 1000 and up, with a home folder).
+async fn users(st: &State) -> Vec<String> {
+    let v = st.helper.call(&Request::ListUsers).await.unwrap_or(Value::Null);
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|u| u.get("name").and_then(Value::as_str).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Turns the entry's typed steps into the helper's (the two types are the same data).
+fn native_steps(steps: &[Step]) -> Result<Vec<NativeStep>, String> {
+    steps
+        .iter()
+        .map(|s| match s {
+            Step::FetchText { fetch_text: t } => Ok(NativeStep::FetchText {
+                url: t.url.clone(),
+                var: t.var.clone(),
+                pattern: t.pattern.clone(),
+            }),
+            Step::Fetch { fetch: f } => Ok(NativeStep::Fetch {
+                url: f.url.clone(),
+                name: f.name.clone(),
+            }),
+            Step::GpgVerify { gpg_verify: g } => Ok(NativeStep::GpgVerify {
+                key: g.key.clone(),
+                fingerprint: g.fingerprint.clone(),
+                file: g.file.clone(),
+                sig: g.sig.clone(),
+            }),
+            Step::Sha256Json { sha256_json: s } => Ok(NativeStep::Sha256Json {
+                manifest: s.manifest.clone(),
+                path: s.path.clone(),
+                file: s.file.clone(),
+            }),
+            Step::Run { run } => Ok(NativeStep::Run {
+                argv: run.argv.clone(),
+            }),
+        })
+        .collect()
+}
+
+/// One step in plain words, for the install plan and the app's page.
+fn step_text(step: &Step) -> String {
+    match step {
+        Step::FetchText { fetch_text: t } => format!("Reads {} (the version or a similar value)", t.url),
+        Step::Fetch { fetch: f } => format!("Downloads {} from {}", f.name, f.url),
+        Step::GpgVerify { gpg_verify: g } => format!(
+            "Checks the signature of {} with the key {}…{}",
+            g.file,
+            &g.fingerprint[..8],
+            &g.fingerprint[g.fingerprint.len().saturating_sub(8)..]
+        ),
+        Step::Sha256Json { sha256_json: s } => {
+            format!("Checks the SHA-256 checksum of {} against {}", s.file, s.manifest)
+        }
+        Step::Run { run } => format!("Runs {}", run.argv.join(" ")),
+    }
+}
+
+/// Plans a native entry: the user, the tools, the addresses, the steps, nothing about Docker.
+async fn plan_native(st: &State, id: &str, a: &Answers) -> Result<InstallPlan, String> {
+    let (_app, bundle) = st
+        .store
+        .bundle(id)
+        .ok_or_else(|| format!("the store has no app '{id}' (refresh the store?)"))?;
+    let e = &bundle.entry;
+    let spec = e
+        .native
+        .as_ref()
+        .ok_or_else(|| format!("the store entry {} has no native section", e.id))?;
+    let mut checks = Vec::new();
+
+    // Name.
+    let (all, _) = super::apps::list(st).await;
+    let taken = |n: &str| all.iter().any(|x| x.summary.id == n);
+    let wanted = a.name.clone().unwrap_or_else(|| e.app_name.clone());
+    let name = if a.name.is_none() && taken(&wanted) {
+        (2..100)
+            .map(|i| format!("{wanted}-{i}"))
+            .find(|n| !taken(n))
+            .unwrap_or(wanted)
+    } else {
+        wanted
+    };
+    if !proto::is_valid_hearth_app_name(&name) {
+        checks.push(check(
+            "error",
+            "name",
+            format!("'{name}' can't be an app name: use lowercase letters, digits and '-'"),
+        ));
+    } else if taken(&name) {
+        checks.push(check(
+            "error",
+            "name",
+            format!("an app named '{name}' already exists; pick another name"),
+        ));
+    }
+
+    // CPU type.
+    let arch = hearth_registry::Platform::host().architecture;
+    if !e.requirements.architectures.contains(&arch) {
+        checks.push(check(
+            "error",
+            "cpu",
+            format!(
+                "{} doesn't run on this server's CPU ({arch}); it supports {}",
+                e.name,
+                e.requirements.architectures.join(", ")
+            ),
+        ));
+    } else {
+        checks.push(check("ok", "cpu", format!("Runs on this CPU ({arch})")));
+    }
+
+    // The user.
+    let people = users(st).await;
+    let user = a
+        .user
+        .clone()
+        .or_else(|| people.first().cloned())
+        .unwrap_or_default();
+    if people.is_empty() {
+        checks.push(check(
+            "error",
+            "user",
+            "This server has no normal user account (uid 1000 and up), so there's nowhere to install a program",
+        ));
+    } else if user.is_empty() || !people.iter().any(|p| p == &user) {
+        checks.push(check(
+            "error",
+            "user",
+            format!(
+                "'{user}' isn't one of this server's users; pick {}",
+                people.join(", ")
+            ),
+        ));
+    } else {
+        checks.push(check(
+            "ok",
+            "user",
+            format!("{user} gets the program, in its home folder"),
+        ));
+    }
+
+    // The tools the steps need.
+    if !user.is_empty() && people.iter().any(|p| p == &user) {
+        let found = st
+            .helper
+            .call(&Request::NativeCheckTools {
+                user: user.clone(),
+                commands: spec.needs.clone(),
+            })
+            .await
+            .unwrap_or(Value::Null);
+        for need in &spec.needs {
+            let path = found
+                .get("tools")
+                .and_then(|t| t.get(need))
+                .and_then(Value::as_str);
+            match path {
+                Some(p) => checks.push(check("ok", "tools", format!("{need}: {p}"))),
+                None => checks.push(check(
+                    "error",
+                    "tools",
+                    format!(
+                        "{need} is missing for {user}; install it first (for example: apt-get install {need})"
+                    ),
+                )),
+            }
+        }
+    }
+
+    // RAM: a program is much lighter than a container app, but say what it asks for.
+    let facts = host_facts(st, Vec::new()).await;
+    if e.requirements.ram_mb > 0 && facts.mem_total_mb < e.requirements.ram_mb {
+        checks.push(check(
+            "warn",
+            "ram",
+            format!(
+                "{} asks for at least {} of RAM; this server has {}",
+                e.name,
+                size_text(e.requirements.ram_mb),
+                size_text(facts.mem_total_mb)
+            ),
+        ));
+    }
+
+    // What it contacts, and what it keeps running.
+    checks.push(check(
+        "info",
+        "network",
+        format!(
+            "Contacts only: {} (checked by the helper before every download)",
+            spec.hosts.join(", ")
+        ),
+    ));
+    if spec.integrity.method != hearth_store::model::IntegrityMethod::Checksum {
+        checks.push(check("ok", "integrity", spec.integrity.text.clone()));
+    } else {
+        checks.push(check(
+            "info",
+            "integrity",
+            format!("{} (a checksum from the same server)", spec.integrity.text),
+        ));
+    }
+
+    // Already installed for that user?
+    let same = all.iter().find(|x| {
+        x.summary.id == name
+            || (x.summary.kind == AppKind::Native
+                && x.summary.title == e.name
+                && linked_entry(st, &x.summary.id, x.store_app_id.as_deref()).as_deref() == Some(id))
+    });
+    if let Some(x) = same {
+        checks.push(check(
+            "info",
+            "name",
+            format!("{} is already on this server as '{}'", e.name, x.summary.id),
+        ));
+    }
+
+    let steps: Vec<String> = spec.install.iter().map(step_text).collect();
+    let service = spec.service.as_ref().map(|s| ServiceView {
+        title: s.title.clone(),
+        description: s.description.clone(),
+        default: s.default,
+    });
+    let ok = checks.iter().all(|c| c.level != "error");
+    Ok(InstallPlan {
+        entry: id.to_string(),
+        kind: "native".into(),
+        name,
+        user: Some(user),
+        users: people,
+        steps,
+        integrity: Some(spec.integrity.text.clone()),
+        remove: spec.remove.clone(),
+        service,
+        notice: e.notice.clone(),
+        answers: BTreeMap::new(),
+        options: Vec::new(),
+        variants: Vec::new(),
+        ports: Vec::new(),
+        checks,
+        ok,
+        download_mb: 0,
+        disk_needed_mb: 0,
+        https: false,
+        data_dir: String::new(),
+        compose: String::new(),
+        addons: Vec::new(),
+        setup: None,
+        web_port: None,
+        env: BTreeMap::new(),
+        generate: BTreeMap::new(),
     })
 }
 
@@ -1613,6 +1924,12 @@ pub async fn install(
             .collect();
         return Err(JobError::failed(errs.join("; ")));
     }
+    if p.kind == "native" {
+        let mut out = install_native(st, job, id, a, actor).await?;
+        out["addons"] = json!([]);
+        out["failed_addons"] = json!([]);
+        return Ok(out);
+    }
     let parent = a.parent.clone();
     let mut out = install_one(st, job, id, a, actor).await?;
     if let Some(parent) = parent {
@@ -1784,6 +2101,193 @@ async fn install_one(
     Ok(out)
 }
 
+/// Installs a native entry: the steps as the chosen user, then the app record (and its optional
+/// service). Nothing is written to the app folder before the steps succeed.
+async fn install_native(
+    st: &State,
+    job: &JobHandle,
+    id: &str,
+    a: Answers,
+    actor: &str,
+) -> Result<Value, JobError> {
+    let p = plan_native(st, id, &a).await.map_err(JobError::failed)?;
+    for c in &p.checks {
+        if c.level != "ok" {
+            job.log(format!("{}: {}", c.level, c.message));
+        }
+    }
+    if !p.ok {
+        let errs: Vec<String> = p
+            .checks
+            .iter()
+            .filter(|c| c.level == "error")
+            .map(|c| c.message.clone())
+            .collect();
+        return Err(JobError::failed(errs.join("; ")));
+    }
+    let (app, bundle) = st
+        .store
+        .bundle(id)
+        .ok_or_else(|| JobError::failed("the store entry vanished"))?;
+    let e = &bundle.entry;
+    let spec = e
+        .native
+        .as_ref()
+        .ok_or_else(|| JobError::failed("the store entry has no native section"))?;
+    let user = p
+        .user
+        .clone()
+        .ok_or_else(|| JobError::failed("no user to install for"))?;
+    let steps = native_steps(&spec.install).map_err(JobError::failed)?;
+    job.log(format!(
+        "installing {} for {user} ({} steps, contacts only {})",
+        e.name,
+        steps.len(),
+        spec.hosts.join(", ")
+    ));
+    let out = st
+        .helper
+        .call_stream(
+            &Request::NativeInstall {
+                app: p.name.clone(),
+                user: user.clone(),
+                hosts: spec.hosts.clone(),
+                steps,
+            },
+            |l| job.log(format!("  {l}")),
+        )
+        .await
+        .map_err(|e| JobError::failed(format!("the install failed: {e}")))?;
+
+    // The record: a program app, plus the optional service.
+    let wants_service = a
+        .service
+        .unwrap_or_else(|| spec.service.as_ref().is_some_and(|s| s.default));
+    let mut def = AppDefinition {
+        kind: AppKind::Native,
+        title: e.name.clone(),
+        icon: Some(st.store.icon_url(&app)),
+        user: Some(user.clone()),
+        version_cmd: Some(spec.version.clone()),
+        remove_paths: Some(spec.remove.clone()),
+        ..Default::default()
+    };
+    if wants_service && let Some(svc) = &spec.service {
+        def.exec = Some(svc.exec.join(" "));
+        def.restart = Some("on-failure".into());
+    }
+    let detail = super::kinds::add(st, job, &p.name, &def, wants_service, actor).await?;
+    st.with_db(|db| db.set_store_link(&p.name, Some(id)))
+        .map_err(|e| JobError::failed(e.to_string()))?;
+    let version = version_of(st, &user, &spec.version).await;
+    if let Some(v) = &version {
+        job.log(v.to_string());
+    }
+    job.log(format!("{} is installed as '{}'", e.name, p.name));
+    let mut result = json!({
+        "app": p.name,
+        "entry": id,
+        "user": user,
+        "version": version,
+        "service": wants_service,
+        "last_output": out.get("last_output").cloned().unwrap_or(Value::Null),
+    });
+    result["app_detail"] = detail;
+    Ok(result)
+}
+
+/// Runs a native app's version command (None when it can't be read).
+async fn version_of(st: &State, user: &str, argv: &[String]) -> Option<String> {
+    st.helper
+        .call(&Request::NativeVersion {
+            user: user.to_string(),
+            argv: argv.to_vec(),
+        })
+        .await
+        .ok()
+        .and_then(|v| v.get("version").and_then(Value::as_str).map(str::to_string))
+}
+
+/// Runs a native app's update steps (the same steps the entry lists for `update`).
+pub async fn update_native(st: &State, job: &JobHandle, app: &str, _actor: &str) -> Result<Value, JobError> {
+    let def = super::kinds::find(st, app)
+        .await
+        .ok_or_else(|| JobError::failed(format!("{app} isn't a service, native, link or package app")))?;
+    if def.kind != AppKind::Native {
+        return Err(JobError::failed(format!("{app} isn't a program app")));
+    }
+    let id = linked_entry(st, app, None)
+        .ok_or_else(|| JobError::failed(format!("{app} isn't linked to a store entry")))?;
+    let (_, bundle) = st
+        .store
+        .bundle(&id)
+        .ok_or_else(|| JobError::failed(format!("the store has no entry '{id}' (refresh the store?)")))?;
+    let spec = bundle
+        .entry
+        .native
+        .as_ref()
+        .ok_or_else(|| JobError::failed("the store entry isn't a program entry"))?;
+    let user = def
+        .user
+        .clone()
+        .ok_or_else(|| JobError::failed(format!("{app} has no user in its app.yaml")))?;
+    if spec.update.is_empty() {
+        return Err(JobError::failed(
+            "this entry has no update steps; install the newer version by hand",
+        ));
+    }
+    let steps = native_steps(&spec.update).map_err(JobError::failed)?;
+    job.log(format!("updating {} for {user}", bundle.entry.name));
+    st.helper
+        .call_stream(
+            &Request::NativeInstall {
+                app: app.to_string(),
+                user: user.clone(),
+                hosts: spec.hosts.clone(),
+                steps,
+            },
+            |l| job.log(format!("  {l}")),
+        )
+        .await
+        .map_err(|e| JobError::failed(format!("the update failed: {e}")))?;
+    let version = version_of(st, &user, &spec.version).await;
+    if let Some(v) = &version {
+        job.log(format!("now: {v}"));
+    }
+    Ok(json!({ "app": app, "version": version }))
+}
+
+/// Uninstalls a native app: the entry's `remove` files first, then the app record and its unit.
+pub async fn uninstall_native(
+    st: &State,
+    job: &JobHandle,
+    app: &str,
+    def: &AppDefinition,
+) -> Result<Value, JobError> {
+    let mut removed: Vec<String> = Vec::new();
+    if let (Some(paths), Some(user)) = (&def.remove_paths, &def.user)
+        && !paths.is_empty()
+    {
+        job.log(format!("removing {} from {user}'s home folder", paths.join(", ")));
+        let v = st
+            .helper
+            .call(&Request::NativeRemovePaths {
+                user: user.clone(),
+                paths: paths.clone(),
+            })
+            .await
+            .map_err(|e| JobError::failed(format!("the files couldn't be removed: {e}")))?;
+        removed = v
+            .get("removed")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default();
+    }
+    super::kinds::remove(st, job, app, def).await?;
+    job.log(format!("{app} is uninstalled (its settings stay where they are)"));
+    Ok(json!({ "removed": removed }))
+}
+
 // ----- links between installed apps and store entries -----
 
 /// The store entry an installed app belongs to: from its compose file (store installs) or a link
@@ -1793,6 +2297,22 @@ pub fn linked_entry(st: &State, app: &str, from_compose: Option<&str>) -> Option
         .filter(|s| s.contains('.'))
         .map(str::to_string)
         .or_else(|| st.with_db(|db| db.store_link(app).ok().flatten()))
+}
+
+/// A store entry for "link it?" on an app without images (a program or service): the one entry
+/// whose app name is the app's id, or whose name is its title. None when nothing or several match.
+pub fn suggest_entry_by_name(st: &State, id: &str, title: &str) -> Option<String> {
+    let found: Vec<String> = st
+        .store
+        .bundles()
+        .into_iter()
+        .filter(|b| b.entry.app_name == id || b.entry.name.eq_ignore_ascii_case(title.trim()))
+        .map(|b| b.entry.id.clone())
+        .collect();
+    match found.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
 }
 
 /// A store entry whose main image the app runs, for "link it?".

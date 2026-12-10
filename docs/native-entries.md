@@ -5,9 +5,10 @@ A store entry with `kind: native` installs a **program into a person's home fold
 page, a version, an Update button and an Uninstall button. This page is the format and the rules;
 the store repo's `CONTRIBUTING.md` links here.
 
-> Status: the format, the store checks (`hearth-store lint`) and the catalog support are in. Installing
-> from the store page, the helper request that runs the steps as the chosen user, and the Update and
-> Uninstall buttons come in the next batches (see "Not built yet").
+> Status: installing, updating and uninstalling work on the server: the install plan, the helper
+> request that runs the steps as the chosen user, the program app with its version, the Update
+> button and uninstall (the entry's `remove` paths). The store page shows the plan and the user
+> picker. What's left is listed at the end.
 
 ## What an entry says
 
@@ -60,21 +61,38 @@ after it exists, and `update` steps start fresh (they can't use install-only var
   other personal files can never be listed).
 - `service.exec` and `version` start with `{home}/`.
 
-## Rules for the install (next batches)
+## How an install runs
 
-- Steps run as the Linux user chosen on the install form, never as root, never as a system user.
-- The plan lists the user, every address and every program before anything runs; nothing contacts a host
-  outside `native.hosts`.
-- Uninstall removes only the `remove` paths. The user's own files and settings (`~/.claude`) stay.
-- The trust model: the signed catalog is what makes an entry's steps trusted. A step list is data, so a
-  bad entry can only do what the step types allow, as an unprivileged user.
+1. **The plan** lists the Linux user (a picker of real users, uid 1000 and up with a home folder),
+   every command the entry needs (`needs`), the CPU check, the RAM it asks for, the hosts it may
+   contact, how the download is checked, and each step in plain words. Docker checks (ports,
+   images, GPU, folders, HTTPS) don't apply.
+2. **The steps** run in a root-helper request (`NativeInstall`) as that user through `runuser`,
+   in a scratch folder under `/var/lib/hearth/native-scratch/` that is chowned to the user and
+   deleted afterwards, in every case including a failure. Progress and the last lines of each
+   step's output go to the job log.
+3. **The helper checks again**: every address is `https://` on a listed host (also after
+   redirects, checked from curl's effective URL), every file name is plain, every fingerprint is
+   40 upper-case hex digits, a checksum is compared with `sha2` in the helper itself, and a `run`
+   program is either one of the known names or a path inside the user's home or the scratch
+   folder. No shell is involved in a step: `run` is an argument list.
+4. **The record** is a native app with a generated icon, the store link, the `version` command and
+   the `remove` paths. With `native.service` ticked, the same app also gets its hardened user
+   service (unit `hearth-native-<app>.service`). Without it, it is a program with a page, a
+   version and an Update button, and no unit — so there is nothing to start or stop.
+5. **Update** runs the entry's `update` steps through the same request; **Uninstall** removes the
+   `remove` paths from the user's home first, then the app folder. Settings and personal files
+   (`~/.claude`, `~/.config`) are never in `remove`.
 
-## Not built yet
+CLI: `hearth store install <app> --user NAME [--service|--no-service]`, `hearth app update <app>`
+(a program app uses the entry's update steps), `hearth uninstall <app>`.
 
-1. Daemon: the install plan for native entries (user picker, host checks for `needs`, no port or image checks)
-   and the install job; a root-helper request that runs the steps as the chosen user (hardened, output to the job log).
-2. Update and Uninstall buttons, and version display from `native.version`.
-3. Store page: the "installs a program on this server" notice on the entry page and install form.
-4. The optional user service (`native.service`).
-5. CI: request every `check_url` (`hearth-store check-urls`).
-6. The Claude Code entry in the store repo, then the other agents one by one.
+## What's left
+
+1. CI: request every `check_url` (`hearth-store check-urls`) — the store workflow calls it, guarded,
+   but the tool subcommand isn't written yet.
+2. `sha256_json` on a file outside the scratch folder is supported by the helper, but the lint rules
+   and this page still describe scratch-only files; align them when a real entry needs it.
+3. `claude remote-control` may need a terminal: jarvis wraps it in `tmux`. Check whether the
+   generated unit needs the same before offering that service as a default.
+4. The other agent entries (Codex, `agy`, Copilot CLI, OpenCode, Goose, Grok Build), one at a time.

@@ -25,6 +25,10 @@
 	let answers = $state<Record<string, string>>({});
 	let ports = $state<Record<string, number>>({});
 	let https = $state(false);
+	// A program entry (no Docker): the Linux user it goes to, and whether its optional service runs.
+	let user = $state('');
+	let service = $state(false);
+	const native = $derived(plan?.kind === 'native');
 	// Chosen add-ons (store ids), and the app this is being added to (?parent=).
 	let addons = $state<string[]>([]);
 	const parent = $derived(page.url.searchParams.get('parent') ?? undefined);
@@ -89,6 +93,8 @@
 			answers = { ...v.plan.answers };
 			ports = Object.fromEntries(v.plan.ports.filter((p) => p.env).map((p) => [p.env as string, p.port]));
 			https = v.plan.https;
+			user = v.plan.user ?? '';
+			service = v.plan.service?.default ?? false;
 			addons = v.plan.addons.filter((a) => a.selected).map((a) => a.entry);
 			username = v.plan.setup?.account?.username ?? '';
 			// From an "Add to Hearth" link: preselect add-ons and options that exist (nothing installs yet).
@@ -127,10 +133,13 @@
 					https,
 					addons,
 					parent,
+					user: user || undefined,
+					service,
 					setup: setupAnswers()
 				});
 				if (mine === seq) {
 					plan = p;
+					if (p.kind === 'native' && p.user && !user) user = p.user;
 					planError = '';
 				}
 			} catch (e) {
@@ -155,6 +164,8 @@
 				https,
 				addons,
 				parent,
+				user: user || undefined,
+				service,
 				setup: setupAnswers()
 			})
 		);
@@ -250,6 +261,76 @@
 				Name on this server
 				<input bind:value={name} oninput={replan} disabled={!session.isAdmin} autocomplete="off" />
 			</label>
+
+			{#if native}
+				<div class="notice" data-testid="native-notice">
+					<Icon name="info" size={16} />
+					<span>
+						Installs a program on this server for one Linux user, not a Docker app. It has no containers,
+						ports or web address of its own.
+					</span>
+				</div>
+
+				<label>
+					Install it for
+					<select
+						aria-label="Linux user"
+						value={user || plan?.user || ''}
+						disabled={!session.isAdmin}
+						onchange={(ev) => {
+							user = (ev.currentTarget as HTMLSelectElement).value;
+							replan();
+						}}
+					>
+						{#each plan?.users ?? [] as u (u)}
+							<option value={u}>{u}</option>
+						{/each}
+					</select>
+					<span class="hint">
+						The program goes into this user's home folder and runs with that user's rights. Hearth can't
+						install a program for root.
+					</span>
+				</label>
+
+				{#if plan?.integrity}
+					<p class="small"><strong>Checked download:</strong> {plan.integrity}</p>
+				{/if}
+
+				{#if plan?.steps?.length}
+					<fieldset data-testid="native-steps">
+						<legend>What the install does</legend>
+						{#each plan.steps ?? [] as st, i (i)}
+							<div class="step"><span class="muted small mono">{i + 1}</span><span>{st}</span></div>
+						{/each}
+					</fieldset>
+				{/if}
+
+				{#if plan?.service}
+					<label class="check">
+						<input
+							type="checkbox"
+							data-testid="native-service"
+							checked={service}
+							disabled={!session.isAdmin}
+							onchange={(ev) => {
+								service = (ev.currentTarget as HTMLInputElement).checked;
+								replan();
+							}}
+						/>
+						<span>
+							{plan.service.title}
+							<span class="hint">{plan.service.description}</span>
+						</span>
+					</label>
+				{/if}
+
+				{#if plan?.remove?.length}
+					<p class="hint">
+						Uninstall removes only <span class="mono">{plan.remove.join(', ')}</span>. The user's settings and
+						other files stay.
+					</p>
+				{/if}
+			{/if}
 
 			{#each e.options ?? [] as o (o.id)}
 				{#if o.kind === 'switch'}
@@ -507,7 +588,12 @@
 					<Icon name="download" size={18} />
 					{errors ? `Can't install (${errors} problem${errors > 1 ? 's' : ''})` : `Install ${e.name}`}
 				</button>
-				{#if plan}
+				{#if plan && native}
+					<p class="muted small">
+						Installs for <strong>{plan.user}</strong>, in that user's home folder. Hearth writes nothing outside it
+						except its own record of the app.
+					</p>
+				{:else if plan}
 					<p class="muted small">
 						Downloads about {sizeText(plan.download_mb)}. Data goes to <span class="mono">{plan.data_dir}</span>.
 					</p>
@@ -703,5 +789,19 @@
 	}
 	.model-head input {
 		margin: 0;
+	}
+	.step {
+		display: flex;
+		gap: 0.5rem;
+		align-items: baseline;
+		font-size: 0.9rem;
+	}
+	.step span:first-child {
+		flex: none;
+		min-width: 1rem;
+		text-align: right;
+	}
+	.notice :global(svg) {
+		flex: none;
 	}
 </style>
