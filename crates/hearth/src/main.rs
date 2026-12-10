@@ -9,6 +9,7 @@ mod doctor_cli;
 mod fixes;
 mod helper;
 mod helper_apps;
+mod helper_native;
 mod helper_offbox;
 mod helper_tls;
 mod helper_units;

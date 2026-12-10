@@ -6,7 +6,7 @@
 //! `/var/lib/hearth/apps`); everything else is read-only. Connections are accepted only from root and from the
 //! Hearth daemon's user, checked with the kernel's peer credentials (SO_PEERCRED).
 
-use crate::{helper_apps, helper_offbox, helper_units, sysupdate, unixhttp};
+use crate::{helper_apps, helper_native, helper_offbox, helper_units, sysupdate, unixhttp};
 use hearth_core::model::DockerEndpoint;
 use hearth_core::proto::{self, LogRecord, Logs, Request, Response};
 use serde_json::Value;
@@ -42,6 +42,8 @@ pub struct HelperConfig {
     pub offbox_dir: PathBuf,
     /// Off-box backups: the restic program (fixed path, never searched on PATH).
     pub restic_bin: PathBuf,
+    /// Native store entries: where the steps of an install run (one folder per install).
+    pub native_scratch_dir: PathBuf,
 }
 
 impl Default for HelperConfig {
@@ -60,6 +62,7 @@ impl Default for HelperConfig {
             docker_bin: "/usr/bin/docker".into(),
             offbox_dir: "/var/lib/hearth/offbox".into(),
             restic_bin: "/usr/bin/restic".into(),
+            native_scratch_dir: "/var/lib/hearth/native-scratch".into(),
         }
     }
 }
@@ -238,6 +241,12 @@ fn log_request(req: &Request, uid: u32) {
         }
         Request::InstallNativeUnit { app, .. } => tracing::info!(uid, app, "install native unit"),
         Request::RemoveNativeUnit { app } => tracing::info!(uid, app, "remove native unit"),
+        Request::NativeInstall { app, user, steps, .. } => {
+            tracing::info!(uid, app, user, steps = steps.len(), "install a native entry")
+        }
+        Request::NativeRemovePaths { user, paths } => {
+            tracing::info!(uid, user, ?paths, "remove native entry files")
+        }
         Request::PackageChange {
             action,
             names,
@@ -389,6 +398,26 @@ async fn handle(req: Request, cfg: &HelperConfig, out: &mut Out<'_>) -> Response
             helper_units::install_native(cfg, &app, &unit_text).await
         }
         Request::RemoveNativeUnit { app } => helper_units::remove_native(&app).await,
+        Request::NativeInstall {
+            app,
+            user,
+            hosts,
+            steps,
+        } => helper_native::install(cfg, &app, &user, &hosts, &steps, out).await,
+        Request::NativeRemovePaths { user, paths } => helper_native::remove_paths(&user, &paths),
+        Request::NativeCheckTools { user, commands } => helper_native::check_tools(&user, &commands),
+        Request::NativeVersion { user, argv } => helper_native::version(&user, &argv).await,
+        Request::ListUsers => Ok(serde_json::json!(
+            helper_native::people()
+                .into_iter()
+                .map(|p| serde_json::json!({
+                    "name": p.name,
+                    "uid": p.uid,
+                    "home": p.home,
+                    "shell": p.shell,
+                }))
+                .collect::<Vec<_>>()
+        )),
         Request::PackageSearch { terms, backend } => sysupdate::package_search(&terms, &backend)
             .await
             .map(|r| serde_json::to_value(r).unwrap_or(Value::Null)),

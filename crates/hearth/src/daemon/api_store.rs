@@ -46,6 +46,8 @@ pub fn routes() -> Router<State> {
         .route("/v1/apps/{id}/credentials", get(credentials))
         .route("/v1/apps/{id}/setup", post(run_setup))
         .route("/v1/apps/{id}/addons", get(app_addons).post(link_addon))
+        .route("/v1/apps/{id}/native-update", post(native_update))
+        .route("/v1/apps/{id}/native-version", get(native_version))
 }
 
 #[derive(Serialize)]
@@ -65,6 +67,58 @@ struct StoreList {
     categories: Vec<Category>,
     apps: Vec<StoreApp>,
     host: HostFacts,
+}
+
+#[derive(Deserialize, Default)]
+struct NativeUpdateBody {
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// A program app's Update button: runs the store entry's `update` steps for its user.
+async fn native_update(
+    AxState(st): AxState<State>,
+    p: Principal,
+    Path(app): Path<String>,
+    Json(b): Json<NativeUpdateBody>,
+) -> ApiResult<Value> {
+    p.require(scopes::READ)?;
+    if b.dry_run {
+        return ok(json!({ "would_update": app }));
+    }
+    can_write(&p)?;
+    let st2 = st.clone();
+    let app2 = app.clone();
+    let act = p.actor();
+    let act2 = act.clone();
+    let id = st.jobs.start(&st, "update", &app, &act, move |job| async move {
+        store::update_native(&st2, &job, &app2, &act2).await
+    });
+    ok(json!(JobRef { job: id }))
+}
+
+/// The version a program app prints now (read-only).
+async fn native_version(
+    AxState(st): AxState<State>,
+    p: Principal,
+    Path(app): Path<String>,
+) -> ApiResult<Value> {
+    p.require(scopes::READ)?;
+    let def = super::kinds::find(&st, &app).await.ok_or_else(|| {
+        ApiError(Error::NotFound {
+            what: "program app",
+            name: app.clone(),
+        })
+    })?;
+    let (Some(user), Some(argv)) = (def.user.clone(), def.version_cmd.clone()) else {
+        return ok(json!({ "version": null }));
+    };
+    let v = st
+        .helper
+        .call(&hearth_core::proto::Request::NativeVersion { user, argv })
+        .await
+        .map_err(Error::Other)?;
+    ok(v)
 }
 
 /// installed app name → store entry
@@ -256,6 +310,8 @@ struct AppStoreView {
     entry: Option<String>,
     /// `installed` (from the store) or `linked` (linked by you).
     how: Option<String>,
+    /// `compose` or `native` (a program installed into a person's home folder).
+    kind: Option<String>,
     name: Option<String>,
     notice: Option<String>,
     after_install: Vec<String>,
@@ -365,6 +421,10 @@ async fn app_store(
     ok(AppStoreView {
         entry,
         how,
+        kind: bundle.as_ref().map(|b| match b.entry.kind {
+            hearth_store::model::EntryKind::Compose => "compose".to_string(),
+            hearth_store::model::EntryKind::Native => "native".to_string(),
+        }),
         name: bundle.as_ref().map(|b| b.entry.name.clone()),
         notice: bundle.as_ref().and_then(|b| b.entry.notice.clone()),
         after_install: bundle.map(|b| b.entry.after_install).unwrap_or_default(),

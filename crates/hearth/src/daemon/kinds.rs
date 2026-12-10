@@ -208,6 +208,12 @@ pub async fn summary(st: &State, id: &str, d: &AppDefinition) -> AppDetail {
                 (Some(u), AppKind::Native) if u.load_state == "not-found" => AppState::Stopped,
                 (Some(u), _) if u.load_state == "not-found" => AppState::Unhealthy,
                 (Some(u), _) => unit_state(u),
+                // A program Hearth installed for a person runs when the person runs it: there's
+                // no unit to ask, so it counts as installed (its version shows on its page).
+                (None, AppKind::Native) => {
+                    package_note = Some("installed");
+                    AppState::Running
+                }
                 (None, AppKind::Package) => {
                     let pkg = d.package.clone().unwrap_or_else(|| id.to_string());
                     let backend = d.package_backend.clone().unwrap_or_else(|| "native".into());
@@ -588,7 +594,7 @@ pub async fn add(
         "saved /var/lib/hearth/apps/{id}/app.yaml (revision {})",
         rev["revision"]
     ));
-    if d.kind == AppKind::Native {
+    if d.kind == AppKind::Native && d.exec.is_some() {
         let unit = native_unit(id, d);
         st.helper
             .call(&Request::InstallNativeUnit {

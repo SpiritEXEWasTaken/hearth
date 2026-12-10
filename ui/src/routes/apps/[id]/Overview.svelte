@@ -6,6 +6,7 @@
 	import StoreCard from './StoreCard.svelte';
 	import AddonsCard from './AddonsCard.svelte';
 	import NotesCard from './NotesCard.svelte';
+	import NativeCard from './NativeCard.svelte';
 	import UninstallDialog from './UninstallDialog.svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -73,6 +74,9 @@
 		</div>
 
 		<StoreCard {app} justInstalled={page.url.searchParams.has('installed')} />
+		{#if app.kind === 'native'}
+			{#key app.id}<NativeCard {app} {canChange} {job} {onchange} />{/key}
+		{/if}
 		{#if app.kind === 'compose'}
 			{#key app.id}<AddonsCard {app} {job} />{/key}
 		{/if}

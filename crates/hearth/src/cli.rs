@@ -296,6 +296,16 @@ pub enum StoreCmd {
         /// models=qwen3:4b,gemma3:4b (at least one model is needed for an app that offers them).
         #[arg(long = "answer", value_name = "KEY=VALUE")]
         answers: Vec<String>,
+        /// A program entry (no Docker): the Linux user it's installed for (default: the first
+        /// real user on this server).
+        #[arg(long, value_name = "USER")]
+        user: Option<String>,
+        /// A program entry: also keep its optional program running as that user's service.
+        #[arg(long)]
+        service: bool,
+        /// A program entry: don't start its optional service (it's off by default).
+        #[arg(long, conflicts_with = "service")]
+        no_service: bool,
     },
     /// Run an installed app's guided setup again.
     Setup { app: String },

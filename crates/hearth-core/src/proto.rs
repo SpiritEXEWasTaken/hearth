@@ -319,6 +319,170 @@ pub enum Request {
     RemoveNativeUnit {
         app: String,
     },
+
+    // ----- Store native entries: a program installed into one person's home folder -----
+    /// Runs a native entry's typed steps (`kind: native`) as `user`, in Hearth's own scratch
+    /// folder. The helper checks every address, program, file name and fingerprint itself:
+    /// nothing runs as root, nothing outside `hosts` is contacted, and the user's files are
+    /// only touched by the steps the entry lists. Streams progress lines.
+    NativeInstall {
+        app: String,
+        user: String,
+        /// Hosts the steps may contact (every address must be on one of them).
+        hosts: Vec<String>,
+        steps: Vec<NativeStep>,
+    },
+    /// Removes the files and folders a native entry owns (`remove` paths), inside the user's
+    /// home folder and only below `.local/`. Missing paths are not an error.
+    NativeRemovePaths {
+        user: String,
+        paths: Vec<String>,
+    },
+    /// Read-only: which of `commands` this user can run (a fixed program, or found in its PATH).
+    NativeCheckTools {
+        user: String,
+        commands: Vec<String>,
+    },
+    /// Read-only: runs a native app's version command as its user. Answers `{"version"}` (the
+    /// first line it printed) or `{"version": null}` when it printed nothing.
+    NativeVersion {
+        user: String,
+        argv: Vec<String>,
+    },
+    /// Read-only: real Linux users (uid 1000 and up) with a home folder, for the install form.
+    ListUsers,
+}
+
+/// One step of a native entry (the store's `kind: native` entries).
+///
+/// Addresses and arguments may use `{home}`, `{user}`, `{scratch}`, `{os}`, `{arch}` and the
+/// names of earlier `fetch_text` steps; the helper fills them in and re-checks the result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
+pub enum NativeStep {
+    /// Download a short text, check it against an anchored pattern, keep it as `var`.
+    FetchText {
+        url: String,
+        var: String,
+        pattern: String,
+    },
+    /// Download a file into `{scratch}/<name>`.
+    Fetch { url: String, name: String },
+    /// Check a detached OpenPGP signature of `{scratch}/<file>` with the key in
+    /// `{scratch}/<key>`; the key must have exactly `fingerprint` (40 upper-case hex digits).
+    GpgVerify {
+        key: String,
+        fingerprint: String,
+        file: String,
+        sig: String,
+    },
+    /// Compare the SHA-256 of `{scratch}/<file>` with the string at `path` (dotted) in the JSON
+    /// file `{scratch}/<manifest>`.
+    Sha256Json {
+        manifest: String,
+        path: String,
+        file: String,
+    },
+    /// Run a program (an argument list, no shell) as the user, inside `{scratch}`.
+    Run { argv: Vec<String> },
+}
+
+/// Most steps one native entry may have.
+pub const NATIVE_MAX_STEPS: usize = 40;
+/// Most hosts a native entry may list.
+pub const NATIVE_MAX_HOSTS: usize = 8;
+/// Programs a `run` step may start by bare name (the rest must be a path in the home folder).
+pub const NATIVE_RUN_PROGRAMS: &[&str] = &["bash", "sh", "tar", "unzip", "uv", "pipx", "python3", "npm"];
+/// Commands a native entry may say the host needs.
+pub const NATIVE_NEEDS: &[&str] = &["curl", "gpg", "bash", "tar", "unzip", "python3", "git", "tmux"];
+/// Largest file a `fetch` step may download (the installer, a manifest, a signature).
+pub const NATIVE_MAX_FETCH_BYTES: u64 = 256 * 1024 * 1024;
+/// Largest text a `fetch_text` step may download.
+pub const NATIVE_MAX_TEXT_BYTES: usize = 64 * 1024;
+
+/// A host name an entry may list: lowercase letters, digits, `-` and `.`, at least one dot.
+pub fn is_valid_native_host(h: &str) -> bool {
+    !h.is_empty()
+        && h.len() <= 253
+        && h.contains('.')
+        && h.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+}
+
+/// The host of an `https://` address; `None` for anything else (a port, user info, http).
+pub fn https_host(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://")?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    (!host.is_empty() && !host.contains('@') && !host.contains(':'))
+        .then_some(host)
+        .filter(|h| is_valid_native_host(h))
+}
+
+/// A plain file name inside the scratch folder: no folders, no `..`, no leading dot.
+pub fn is_valid_native_file_name(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 100
+        && !n.starts_with('.')
+        && !n.contains("..")
+        && n.chars().all(|c| c.is_ascii_alphanumeric() || "._-+".contains(c))
+}
+
+/// A variable name from `fetch_text`: lowercase letters and `_` (never one of the built-ins).
+pub fn is_valid_native_var(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 32
+        && !["home", "user", "scratch", "os", "arch"].contains(&v)
+        && v.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+}
+
+/// An OpenPGP key fingerprint: 40 upper-case hex digits.
+pub fn is_valid_fingerprint(s: &str) -> bool {
+    s.len() == 40
+        && s.chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase())
+}
+
+/// A `remove` path: relative, at least two parts deep, inside `.local/`, no `..`.
+pub fn is_valid_native_remove_path(p: &str) -> bool {
+    let parts: Vec<&str> = p.split('/').collect();
+    !p.is_empty()
+        && p.len() <= 200
+        && parts.len() >= 3
+        && parts[0] == ".local"
+        && p.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-+@".contains(c))
+        })
+}
+
+/// A program a `run` step (or a version command) may start by bare name. A path is only
+/// allowed when it is inside the user's home folder or the scratch folder: the helper checks
+/// that separately, since only it knows the home folder.
+pub fn is_allowed_native_program(argv0: &str) -> bool {
+    NATIVE_RUN_PROGRAMS.contains(&argv0)
+}
+
+/// A path a `run` step may start instead of a known program name: absolute, no `..`, plain
+/// characters, and inside `home` or `scratch`.
+pub fn is_native_program_path(argv0: &str, home: &str, scratch: &str) -> bool {
+    argv0.starts_with('/')
+        && !argv0.contains("..")
+        && argv0.len() <= 300
+        && argv0
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+@".contains(c))
+        && [home, scratch]
+            .iter()
+            .any(|root| !root.is_empty() && argv0.starts_with(&format!("{root}/")))
 }
 
 /// What to do with a systemd unit. Start and stop also enable and disable it, so a stopped
@@ -623,6 +787,73 @@ mod tests {
         assert!(!is_valid_offbox_repo("b2:has_underscore"));
         assert!(!is_valid_offbox_repo("b2:hearth-backups:../x"));
         assert!(!is_valid_offbox_repo("s3:bucket"));
+    }
+
+    #[test]
+    fn native_hosts_and_addresses() {
+        assert!(is_valid_native_host("downloads.claude.ai"));
+        assert!(!is_valid_native_host("localhost"));
+        assert!(!is_valid_native_host("-bad.com"));
+        assert!(!is_valid_native_host("a..b"));
+        assert_eq!(
+            https_host("https://downloads.claude.ai/claude-code-releases/latest"),
+            Some("downloads.claude.ai")
+        );
+        assert_eq!(https_host("http://downloads.claude.ai/x"), None);
+        assert_eq!(https_host("https://user@downloads.claude.ai/x"), None);
+        assert_eq!(https_host("https://downloads.claude.ai:8443/x"), None);
+        assert_eq!(https_host("https://a.com/../../etc"), Some("a.com"));
+    }
+
+    #[test]
+    fn native_steps_validate() {
+        assert!(is_valid_native_file_name("manifest.json.sig"));
+        assert!(is_valid_native_file_name("claude-key.asc"));
+        assert!(!is_valid_native_file_name(".hidden"));
+        assert!(!is_valid_native_file_name("../x"));
+        assert!(!is_valid_native_file_name("a/b"));
+        assert!(is_valid_native_var("version"));
+        assert!(!is_valid_native_var("home"));
+        assert!(!is_valid_native_var("Version"));
+        assert!(is_valid_fingerprint("31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"));
+        assert!(!is_valid_fingerprint("31ddde24ddfab679f42d7bd2baa929ff1a7ecace"));
+        assert!(!is_valid_fingerprint("31DDDE24"));
+        assert!(is_allowed_native_program("bash"));
+        assert!(!is_allowed_native_program("curl"));
+        assert!(!is_allowed_native_program("/bin/sh"));
+        assert!(!is_allowed_native_program("/home/a/.local/bin/claude"));
+        // A path is only allowed inside the user's home or the scratch folder.
+        assert!(is_native_program_path(
+            "/home/a/.local/bin/claude",
+            "/home/a",
+            "/var/lib/hearth/native-scratch/x"
+        ));
+        assert!(is_native_program_path(
+            "/var/lib/hearth/native-scratch/x/install.sh",
+            "/home/a",
+            "/var/lib/hearth/native-scratch/x"
+        ));
+        assert!(!is_native_program_path(
+            "/home/a/../../etc/passwd",
+            "/home/a",
+            "/var/lib/hearth/native-scratch/x"
+        ));
+        assert!(!is_native_program_path(
+            "/bin/sh",
+            "/home/a",
+            "/var/lib/hearth/native-scratch/x"
+        ));
+    }
+
+    #[test]
+    fn native_remove_paths_stay_in_local() {
+        assert!(is_valid_native_remove_path(".local/bin/claude"));
+        assert!(is_valid_native_remove_path(".local/share/claude"));
+        assert!(!is_valid_native_remove_path(".claude/settings.json"));
+        assert!(!is_valid_native_remove_path(".local"));
+        assert!(!is_valid_native_remove_path(".local/../.ssh"));
+        assert!(!is_valid_native_remove_path("/etc/passwd"));
+        assert!(!is_valid_native_remove_path(""));
     }
 
     #[test]

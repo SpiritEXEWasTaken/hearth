@@ -596,6 +596,13 @@ pub struct AppDefinition {
     /// Package: `native` or `flatpak`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package_backend: Option<String>,
+    /// Native: the command that prints the installed version (first word inside the home folder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_cmd: Option<Vec<String>>,
+    /// Native: files and folders removed on uninstall, relative to the home folder and inside
+    /// `.local/`. The user's own settings are never listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove_paths: Option<Vec<String>>,
 }
 
 impl AppDefinition {
@@ -622,7 +629,9 @@ impl AppDefinition {
     /// The systemd unit this app is about, if any.
     pub fn unit_name(&self, id: &str) -> Option<String> {
         match self.kind {
-            AppKind::Native => Some(format!("hearth-native-{id}.service")),
+            // A native app without a command is a program Hearth installed (no service): it has a
+            // page and an Update button, and no unit.
+            AppKind::Native => self.exec.as_ref().map(|_| format!("hearth-native-{id}.service")),
             AppKind::Service | AppKind::Package => self.unit.clone(),
             _ => None,
         }
@@ -652,9 +661,17 @@ mod kind_tests {
         let n = AppDefinition {
             kind: AppKind::Native,
             title: "x".into(),
+            exec: Some("/opt/x/x".into()),
             ..Default::default()
         };
         assert_eq!(n.unit_name("bot").as_deref(), Some("hearth-native-bot.service"));
+        // A program without a service has no unit to manage.
+        let p = AppDefinition {
+            kind: AppKind::Native,
+            title: "claude".into(),
+            ..Default::default()
+        };
+        assert_eq!(p.unit_name("claude"), None);
     }
 
     #[test]
