@@ -678,10 +678,14 @@ pub async fn set_running(
 
 pub async fn remove(st: &State, job: &JobHandle, id: &str, d: &AppDefinition) -> Result<Value, JobError> {
     if d.kind == AppKind::Native {
+        // A program with no service was never given a unit, so don't claim to have stopped one.
+        let had_unit = d.exec.is_some();
         st.helper
             .call(&Request::RemoveNativeUnit { app: id.to_string() })
             .await?;
-        job.log(format!("stopped and unlinked hearth-native-{id}.service"));
+        if had_unit {
+            job.log(format!("stopped and unlinked hearth-native-{id}.service"));
+        }
     } else if d.kind == AppKind::Service {
         job.log("the service itself is left as it is (Hearth only stops showing it)");
     }

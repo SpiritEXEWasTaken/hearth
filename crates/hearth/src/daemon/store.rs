@@ -16,7 +16,7 @@ use super::db::SetupStatus;
 use super::engine::{self, InstallRequest};
 use super::jobs::{JobError, JobHandle};
 use hearth_core::model::{AppDefinition, AppKind};
-use hearth_core::proto::{self, DataDirRequest, NativeStep, Request};
+use hearth_core::proto::{self, DataDirRequest, NativeStep, Request, UnitAction};
 use hearth_store::catalog::{self, Bundle, ImageInfo, Index, IndexApp};
 use hearth_store::lint::{find_vars, images_of};
 use hearth_store::model::{Entry, EntryKind, HttpsNeed, OptionKind, Step};
@@ -2264,6 +2264,25 @@ pub async fn uninstall_native(
     app: &str,
     def: &AppDefinition,
 ) -> Result<Value, JobError> {
+    // A native app with a service is still running the program whose files about to go: stop it
+    // first, or it keeps running from deleted files until the unit is removed.
+    if def.exec.is_some() {
+        let unit = format!("hearth-native-{app}.service");
+        match st
+            .helper
+            .call(&Request::UnitAction {
+                unit: unit.clone(),
+                user: None,
+                action: UnitAction::Stop,
+            })
+            .await
+        {
+            Ok(_) => job.log(format!("stopped {unit}")),
+            Err(e) => job.log(format!(
+                "couldn't stop {unit} ({e}); its files are removed anyway"
+            )),
+        }
+    }
     let mut removed: Vec<String> = Vec::new();
     if let (Some(paths), Some(user)) = (&def.remove_paths, &def.user)
         && !paths.is_empty()
