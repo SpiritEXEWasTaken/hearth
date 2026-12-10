@@ -42,7 +42,8 @@ pub struct HelperConfig {
     pub offbox_dir: PathBuf,
     /// Off-box backups: the restic program (fixed path, never searched on PATH).
     pub restic_bin: PathBuf,
-    /// Native store entries: where the steps of an install run (one folder per install).
+    /// Native store entries: where the steps of an install run (one folder per install). The
+    /// chosen user must be able to enter every folder above it.
     pub native_scratch_dir: PathBuf,
 }
 
@@ -62,7 +63,9 @@ impl Default for HelperConfig {
             docker_bin: "/usr/bin/docker".into(),
             offbox_dir: "/var/lib/hearth/offbox".into(),
             restic_bin: "/usr/bin/restic".into(),
-            native_scratch_dir: "/var/lib/hearth/native-scratch".into(),
+            // Not below /var/lib/hearth: that folder is 0750 hearth:hearth, so the user an entry
+            // installs for could not reach the scratch folder and curl failed to write into it.
+            native_scratch_dir: "/var/lib/hearth-scratch".into(),
         }
     }
 }

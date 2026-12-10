@@ -962,12 +962,46 @@ pub fn remove_paths(user: &str, paths: &[String]) -> Result<Value, String> {
     Ok(json!({ "user": person.name, "removed": removed }))
 }
 
+/// Does the permission mode of a folder (`0o755` and so on) let this person enter it?
+fn may_enter(mode: u32, owner: u32, group: u32, person: &Person) -> bool {
+    const X: u32 = 0o1;
+    if person.uid == 0 {
+        return true;
+    }
+    if owner == person.uid {
+        mode & (X << 6) != 0
+    } else if group == person.gid {
+        mode & (X << 3) != 0
+    } else {
+        mode & X != 0
+    }
+}
+
+/// The steps run as the person with the scratch folder as their working folder, so every folder
+/// above it must let them in. A data folder such as `/var/lib/hearth` (0750 hearth:hearth) does not,
+/// and curl then fails with "Failure writing output to destination" — say it plainly instead.
+fn check_reachable(dir: &Path, person: &Person) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    for a in dir.ancestors() {
+        let meta = std::fs::metadata(a).map_err(|e| format!("{}: {e}", a.display()))?;
+        if !may_enter(meta.mode() & 0o777, meta.uid(), meta.gid(), person) {
+            return Err(format!(
+                "{} can't enter {}: the scratch folder must be reachable by that user",
+                person.name,
+                a.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A scratch folder for this install, owned by the person and empty.
 fn make_scratch(cfg: &HelperConfig, app: &str, person: &Person) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&cfg.native_scratch_dir)
         .map_err(|e| format!("{}: {e}", cfg.native_scratch_dir.display()))?;
     std::fs::set_permissions(&cfg.native_scratch_dir, std::fs::Permissions::from_mode(0o711))
         .map_err(|e| format!("{}: {e}", cfg.native_scratch_dir.display()))?;
+    check_reachable(&cfg.native_scratch_dir, person)?;
     let mut buf = [0u8; 6];
     getrandom::fill(&mut buf).map_err(|e| e.to_string())?;
     let dir = cfg.native_scratch_dir.join(format!("{app}-{}", hex::encode(buf)));
@@ -986,6 +1020,29 @@ fn make_scratch(cfg: &HelperConfig, app: &str, person: &Person) -> Result<PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_is_enterable_when_the_person_is_covered() {
+        let p = Person {
+            name: "u".into(),
+            uid: 1000,
+            gid: 1000,
+            home: "/home/u".into(),
+            shell: "/bin/bash".into(),
+        };
+        // Owner, group and other, each with and without the execute bit.
+        assert!(may_enter(0o700, 1000, 1000, &p));
+        assert!(!may_enter(0o600, 1000, 1000, &p));
+        assert!(may_enter(0o050, 0, 1000, &p));
+        assert!(!may_enter(0o040, 0, 1000, &p));
+        assert!(may_enter(0o011, 0, 0, &p));
+        assert!(!may_enter(0o010, 0, 0, &p));
+        // The owner's bit does not count for somebody else.
+        assert!(!may_enter(0o700, 1001, 1000, &p));
+        // root enters anything.
+        let root = Person { uid: 0, ..p };
+        assert!(may_enter(0o000, 0, 0, &root));
+    }
 
     #[test]
     fn patterns_match_version_text() {

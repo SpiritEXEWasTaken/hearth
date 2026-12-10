@@ -13,11 +13,13 @@ RuntimeDirectory=hearth-helper
 RuntimeDirectoryMode=0755
 
 # The helper runs as root. It reads Docker sockets, /run/user/*/docker.sock and /var/lib/casaos/apps,
-# and writes only Hearth's own folders (/var/lib/hearth/apps, /var/backups/hearth) and, for a
-# restore, the data folders of the app being restored. /usr, /boot and /etc stay read-only.
+# and writes only Hearth's own folders (/var/lib/hearth/apps, /var/backups/hearth), a native
+# entry's scratch folder, and, for a restore or a native install, the data or home folder it is
+# told to write. /usr, /boot and /etc stay read-only.
 NoNewPrivileges=yes
 ProtectSystem=full
-ProtectHome=read-only
+# No ProtectHome: the steps of a native entry install into the chosen user's home (~/.local/...).
+ProtectHome=no
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
@@ -37,7 +39,9 @@ SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # CAP_DAC_OVERRIDE/READ_SEARCH: reach users' rootless sockets and data folders owned by others.
 # CAP_CHOWN/FOWNER/FSETID: hand sockets and files to the hearth group; restore file ownership.
-CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_CHOWN CAP_FOWNER CAP_FSETID
+# CAP_SETUID/SETGID: runuser changes to the chosen user for a native entry's steps (without them it
+# stops with "runuser: cannot set groups: Operation not permitted").
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_CHOWN CAP_FOWNER CAP_FSETID CAP_SETUID CAP_SETGID
 AmbientCapabilities=
 # Includes docker compose child processes during pulls.
 MemoryMax=512M
