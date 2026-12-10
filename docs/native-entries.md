@@ -9,6 +9,10 @@ the store repo's `CONTRIBUTING.md` links here.
 > request that runs the steps as the chosen user, the program app with its version, the Update
 > button and uninstall (the entry's `remove` paths). The store page shows the plan and the user
 > picker. What's left is listed at the end.
+>
+> The helper unit needs two things for this: `CAP_SETUID` and `CAP_SETGID` in its
+> `CapabilityBoundingSet` (so `runuser` can change to the user) and no `ProtectHome=read-only` (so
+> the steps can write the user's `~/.local`). Both are in `packaging/systemd/hearth-helper.service`.
 
 ## What an entry says
 
@@ -68,9 +72,11 @@ after it exists, and `update` steps start fresh (they can't use install-only var
    contact, how the download is checked, and each step in plain words. Docker checks (ports,
    images, GPU, folders, HTTPS) don't apply.
 2. **The steps** run in a root-helper request (`NativeInstall`) as that user through `runuser`,
-   in a scratch folder under `/var/lib/hearth/native-scratch/` that is chowned to the user and
-   deleted afterwards, in every case including a failure. Progress and the last lines of each
-   step's output go to the job log.
+   in a scratch folder under `/var/lib/hearth-scratch/` that is chowned to the user and deleted
+   afterwards, in every case including a failure. Progress and the last lines of each step's
+   output go to the job log. The folder is not below `/var/lib/hearth`, because that folder is
+   `0750 hearth:hearth` and the user could not enter it; the helper refuses to start a step when
+   the chosen user cannot enter the scratch folder, and says which folder blocks it.
 3. **The helper checks again**: every address is `https://` on a listed host (also after
    redirects, checked from curl's effective URL), every file name is plain, every fingerprint is
    40 upper-case hex digits, a checksum is compared with `sha2` in the helper itself, and a `run`
