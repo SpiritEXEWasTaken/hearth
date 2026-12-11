@@ -211,7 +211,20 @@ struct Enriched {
 }
 
 /// Lists every app on every Docker endpoint. Returns the apps and any warnings.
+///
+/// This is the expensive call: one Docker inspect per container and per image. A store page asks
+/// for it three or four times in one view (the entry, its add-ons, the installed map), so the
+/// answer is kept for a moment in [`State::apps_cached`] and dropped when a job finishes.
 pub async fn list(state: &State) -> (Vec<AppDetail>, Vec<String>) {
+    if let Some(cached) = state.apps_cached() {
+        return cached;
+    }
+    let fresh = list_now(state).await;
+    state.remember_apps((fresh.0.clone(), fresh.1.clone()));
+    fresh
+}
+
+async fn list_now(state: &State) -> (Vec<AppDetail>, Vec<String>) {
     let mut warnings = Vec::new();
     let endpoints = match state.helper.endpoints().await {
         Ok(e) => e,

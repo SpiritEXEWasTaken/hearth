@@ -95,8 +95,21 @@ pub struct State {
     notifier: Arc<notify_events::Notifier>,
     /// When the domain was last read, and its base name.
     domain_cache: Arc<Mutex<(Option<std::time::Instant>, Option<String>)>>,
+    /// The app list, which costs one Docker inspect per container and image. A store page asks
+    /// for it three or four times in one view, so it is kept for a moment (see
+    /// [`State::apps_cached`]). Dropped when a job finishes, so a change shows at once.
+    apps_cache: Arc<Mutex<AppsCache>>,
     state_dir: PathBuf,
 }
+
+/// Every app on every endpoint, and the warnings from listing them.
+pub type AppList = (Vec<hearth_core::model::AppDetail>, Vec<String>);
+/// When the app list was taken, and the list itself (see [`State::apps_cached`]).
+type AppsCache = (Option<std::time::Instant>, Option<Arc<AppList>>);
+
+/// How long the app list is kept. Short enough that an outside change (a container stopped by
+/// hand) shows almost at once, long enough to cover one page view.
+const APPS_TTL: Duration = Duration::from_secs(2);
 
 /// Values filled into compose files that expect a manager to provide them.
 #[derive(Debug, Clone)]
@@ -124,6 +137,28 @@ pub fn host_timezone() -> String {
 }
 
 impl State {
+    /// The app list from a moment ago, if it is still fresh.
+    pub fn apps_cached(&self) -> Option<AppList> {
+        let cache = self.apps_cache.lock().unwrap_or_else(|p| p.into_inner());
+        match (&cache.0, &cache.1) {
+            (Some(at), Some(list)) if at.elapsed() < APPS_TTL => Some((list.0.clone(), list.1.clone())),
+            _ => None,
+        }
+    }
+
+    /// Keeps a freshly listed set of apps for the next reader.
+    pub fn remember_apps(&self, list: AppList) {
+        let mut cache = self.apps_cache.lock().unwrap_or_else(|p| p.into_inner());
+        *cache = (Some(std::time::Instant::now()), Some(Arc::new(list)));
+    }
+
+    /// Drops the cached app list. Called when a job finishes and when an app is added or
+    /// removed outside a job, so nobody is shown the list from before the change.
+    pub fn forget_apps(&self) {
+        let mut cache = self.apps_cache.lock().unwrap_or_else(|p| p.into_inner());
+        *cache = (None, None);
+    }
+
     /// Re-reads the domain on next use (after it's set up or removed).
     pub fn forget_domain(&self) {
         self.domain_cache.lock().unwrap_or_else(|p| p.into_inner()).0 = None;
@@ -167,6 +202,7 @@ pub async fn run(cfg: DaemonConfig) -> Result<(), String> {
         store: Arc::new(store::Store::new(&cfg.state_dir)),
         notifier: Arc::new(notify_events::Notifier::new(&cfg.state_dir)),
         domain_cache: Arc::new(Mutex::new((None, None))),
+        apps_cache: Arc::new(Mutex::new((None, None) as AppsCache)),
         state_dir: cfg.state_dir.clone(),
         hostname,
         check_lock: Arc::new(tokio::sync::Mutex::new(())),
