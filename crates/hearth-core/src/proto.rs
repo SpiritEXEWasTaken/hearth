@@ -394,7 +394,9 @@ pub const NATIVE_MAX_HOSTS: usize = 8;
 /// Programs a `run` step may start by bare name (the rest must be a path in the home folder).
 pub const NATIVE_RUN_PROGRAMS: &[&str] = &["bash", "sh", "tar", "unzip", "uv", "pipx", "python3", "npm"];
 /// Commands a native entry may say the host needs.
-pub const NATIVE_NEEDS: &[&str] = &["curl", "gpg", "bash", "tar", "unzip", "python3", "git", "tmux"];
+pub const NATIVE_NEEDS: &[&str] = &[
+    "curl", "gpg", "bash", "tar", "unzip", "python3", "git", "tmux", "npm", "bzip2",
+];
 /// Largest file a `fetch` step may download (the installer, a manifest, a signature).
 pub const NATIVE_MAX_FETCH_BYTES: u64 = 256 * 1024 * 1024;
 /// Largest text a `fetch_text` step may download.

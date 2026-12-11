@@ -1190,4 +1190,18 @@ mod tests {
         assert!(t.contains("line 30"));
         assert!(!t.contains("line 5\n"));
     }
+
+    /// The store linter and the helper must accept the same commands. When they drift, an entry
+    /// that passes `hearth-store lint` makes the helper refuse the check for every need, and the
+    /// person is told to install tools that are already there.
+    #[test]
+    fn store_and_helper_accept_the_same_needs() {
+        use std::collections::BTreeSet;
+        let helper: BTreeSet<&str> = hearth_core::proto::NATIVE_NEEDS.iter().copied().collect();
+        let store: BTreeSet<&str> = hearth_store::lint_native::NEEDS_ALLOWED.iter().copied().collect();
+        assert_eq!(
+            helper, store,
+            "NATIVE_NEEDS and NEEDS_ALLOWED must list the same commands"
+        );
+    }
 }
