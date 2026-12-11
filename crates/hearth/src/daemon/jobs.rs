@@ -149,6 +149,9 @@ impl Jobs {
                 }
                 j.clone()
             };
+            // The app list from before this change is wrong now: drop it, so the page the person
+            // is looking at shows the new state on its next refresh.
+            state.forget_apps();
             tracing::info!(job = %snapshot.id, kind, app, status = ?snapshot.status, error = ?snapshot.error, "job finished");
             state.with_db(|db| {
                 if let Err(e) = db.save_job(&snapshot, &actor) {

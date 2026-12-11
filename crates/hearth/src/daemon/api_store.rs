@@ -145,10 +145,11 @@ async fn installed_map(st: &State) -> BTreeMap<String, String> {
 
 async fn list(AxState(st): AxState<State>, p: Principal) -> ApiResult<StoreList> {
     p.require(scopes::READ)?;
-    let installed = installed_map(&st).await;
+    // The two halves do not need each other: listing the apps (Docker) and asking the host what
+    // it has (the helper) run at the same time, so the page waits for the slower one only.
+    let (installed, host) = tokio::join!(installed_map(&st), store::host_facts(&st, Vec::new()));
     let (refreshed_at, error) = st.store.status();
     let index = st.store.index();
-    let host = store::host_facts(&st, Vec::new()).await;
     let Some(index) = index else {
         return ok(StoreList {
             source: None,
@@ -205,15 +206,22 @@ async fn entry(AxState(st): AxState<State>, p: Principal, Path(id): Path<String>
         what: "store app",
         name: id.clone(),
     })?;
-    let plan = store::plan(&st, &id, &Answers::default())
-        .await
-        .map_err(Error::Other)?;
-    let installed = installed_map(&st)
-        .await
-        .into_iter()
-        .filter(|(_, e)| e == &id)
-        .map(|(n, _)| n)
-        .collect();
+    // The plan and the "is it installed" list are independent, so ask for both at once. The plan
+    // lists the apps itself (for add-ons), and that list is the cached one, so this is one
+    // listing for the whole request instead of three.
+    let answers = Answers::default();
+    let (plan, installed) = tokio::join!(
+        store::plan(&st, &id, &answers),
+        async {
+            installed_map(&st)
+                .await
+                .into_iter()
+                .filter(|(_, e)| e == &id)
+                .map(|(n, _)| n)
+                .collect::<Vec<String>>()
+        }
+    );
+    let plan = plan.map_err(Error::Other)?;
     ok(EntryView {
         app,
         entry: bundle.entry,
