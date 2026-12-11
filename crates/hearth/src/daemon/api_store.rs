@@ -210,17 +210,14 @@ async fn entry(AxState(st): AxState<State>, p: Principal, Path(id): Path<String>
     // lists the apps itself (for add-ons), and that list is the cached one, so this is one
     // listing for the whole request instead of three.
     let answers = Answers::default();
-    let (plan, installed) = tokio::join!(
-        store::plan(&st, &id, &answers),
-        async {
-            installed_map(&st)
-                .await
-                .into_iter()
-                .filter(|(_, e)| e == &id)
-                .map(|(n, _)| n)
-                .collect::<Vec<String>>()
-        }
-    );
+    let (plan, installed) = tokio::join!(store::plan(&st, &id, &answers), async {
+        installed_map(&st)
+            .await
+            .into_iter()
+            .filter(|(_, e)| e == &id)
+            .map(|(n, _)| n)
+            .collect::<Vec<String>>()
+    });
     let plan = plan.map_err(Error::Other)?;
     ok(EntryView {
         app,
