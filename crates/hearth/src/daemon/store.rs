@@ -1458,28 +1458,45 @@ async fn plan_native(st: &State, id: &str, a: &Answers) -> Result<InstallPlan, S
 
     // The tools the steps need.
     if !user.is_empty() && people.iter().any(|p| p == &user) {
-        let found = st
+        // A failed check is not the same as a missing tool: when the helper refuses the whole
+        // request, every need used to look missing and the person was told to install tools that
+        // were already there. Say what happened and let the install try.
+        let found = match st
             .helper
             .call(&Request::NativeCheckTools {
                 user: user.clone(),
                 commands: spec.needs.clone(),
             })
             .await
-            .unwrap_or(Value::Null);
-        for need in &spec.needs {
-            let path = found
-                .get("tools")
-                .and_then(|t| t.get(need))
-                .and_then(Value::as_str);
-            match path {
-                Some(p) => checks.push(check("ok", "tools", format!("{need}: {p}"))),
-                None => checks.push(check(
-                    "error",
+        {
+            Ok(v) => Some(v),
+            Err(e) => {
+                checks.push(check(
+                    "warn",
                     "tools",
                     format!(
-                        "{need} is missing for {user}; install it first (for example: apt-get install {need})"
+                        "Hearth could not check the tools this entry needs ({e}), so it can't say if they are all here; the install will fail if one is missing"
                     ),
-                )),
+                ));
+                None
+            }
+        };
+        if let Some(found) = found {
+            for need in &spec.needs {
+                let path = found
+                    .get("tools")
+                    .and_then(|t| t.get(need))
+                    .and_then(Value::as_str);
+                match path {
+                    Some(p) => checks.push(check("ok", "tools", format!("{need}: {p}"))),
+                    None => checks.push(check(
+                        "error",
+                        "tools",
+                        format!(
+                            "{need} is missing for {user}; install it first (for example: apt-get install {need})"
+                        ),
+                    )),
+                }
             }
         }
     }
