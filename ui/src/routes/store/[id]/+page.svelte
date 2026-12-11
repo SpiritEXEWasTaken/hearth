@@ -332,6 +332,30 @@
 				{/if}
 			{/if}
 
+			{#if plan?.kind === 'package'}
+				<div class="notice" data-testid="package-notice">
+					<Icon name="info" size={16} />
+					<span>
+						Installs a system package with apt, for the whole server (it needs root), not a Docker app. It has
+						no containers, ports or web address.
+					</span>
+				</div>
+				{#if plan?.integrity}
+					<p class="small"><strong>Checked package:</strong> {plan.integrity}</p>
+				{/if}
+				{#if plan?.steps?.length}
+					<fieldset data-testid="package-steps">
+						<legend>What the install does</legend>
+						{#each plan?.steps ?? [] as st, i (i)}
+							<div class="step"><span class="muted small mono">{i + 1}</span><span>{st}</span></div>
+						{/each}
+					</fieldset>
+				{/if}
+				{#if plan?.remove?.length}
+					<p class="hint">Uninstall: {(plan?.remove ?? []).join(' ')}</p>
+				{/if}
+			{/if}
+
 			{#each e.options ?? [] as o (o.id)}
 				{#if o.kind === 'switch'}
 					<label class="check">

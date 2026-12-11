@@ -75,7 +75,8 @@ struct NativeUpdateBody {
     pub dry_run: bool,
 }
 
-/// A program app's Update button: runs the store entry's `update` steps for its user.
+/// A program app's Update button: runs the store entry's `update` steps for its user (native) or
+/// the package manager's (package).
 async fn native_update(
     AxState(st): AxState<State>,
     p: Principal,
@@ -92,7 +93,7 @@ async fn native_update(
     let act = p.actor();
     let act2 = act.clone();
     let id = st.jobs.start(&st, "update", &app, &act, move |job| async move {
-        store::update_native(&st2, &job, &app2, &act2).await
+        store::update_program(&st2, &job, &app2, &act2).await
     });
     ok(json!(JobRef { job: id }))
 }
@@ -110,6 +111,16 @@ async fn native_version(
             name: app.clone(),
         })
     })?;
+    // A package app has no user's program to ask: apt knows the version.
+    if def.kind == hearth_core::model::AppKind::Package {
+        let package = def.package.clone().unwrap_or_else(|| app.clone());
+        let v = st
+            .helper
+            .call(&hearth_core::proto::Request::PackageEntryVersion { package })
+            .await
+            .map_err(Error::Other)?;
+        return ok(v);
+    }
     let (Some(user), Some(argv)) = (def.user.clone(), def.version_cmd.clone()) else {
         return ok(json!({ "version": null }));
     };
@@ -243,6 +254,15 @@ async fn install(
     }
     can_write(&p)?;
     let plan = store::plan(&st, &id, &b.answers).await.map_err(Error::Usage)?;
+    // apt changes /usr and /etc as root: like a native app that runs as root, this needs the
+    // system:write scope too, not just apps:write.
+    if plan.kind == "package" {
+        p.require(scopes::SYSTEM_WRITE).map_err(|_| {
+            ApiError(Error::Unauthorized(
+                "installing a system package needs the 'system:write' scope (or an admin account)".into(),
+            ))
+        })?;
+    }
     if !plan.ok {
         let errs: Vec<String> = plan
             .checks
@@ -424,6 +444,7 @@ async fn app_store(
         kind: bundle.as_ref().map(|b| match b.entry.kind {
             hearth_store::model::EntryKind::Compose => "compose".to_string(),
             hearth_store::model::EntryKind::Native => "native".to_string(),
+            hearth_store::model::EntryKind::Package => "package".to_string(),
         }),
         name: bundle.as_ref().map(|b| b.entry.name.clone()),
         notice: bundle.as_ref().and_then(|b| b.entry.notice.clone()),

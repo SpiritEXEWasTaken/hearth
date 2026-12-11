@@ -5,6 +5,7 @@ pub mod catalog;
 pub mod easy;
 pub mod lint;
 pub mod lint_native;
+pub mod lint_package;
 pub mod merge;
 pub mod model;
 pub mod resolve;

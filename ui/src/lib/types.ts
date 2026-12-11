@@ -349,8 +349,9 @@ export type StoreEntry = {
 	options?: StoreOption[];
 	after_install?: string[];
 	requirements: { ram_mb: number; data_mb: number; architectures: string[]; host_network: boolean };
-	/** `compose` (a Docker app) or `native` (a program installed for one Linux user). */
-	kind?: 'compose' | 'native';
+	/** `compose` (a Docker app), `native` (a program installed for one Linux user) or `package`
+	 * (a program from the system package manager, installed as root for the whole server). */
+	kind?: 'compose' | 'native' | 'package';
 };
 
 export type StoreCheck = { level: 'ok' | 'info' | 'warn' | 'error'; topic: string; message: string };
@@ -359,8 +360,9 @@ export type NativeServiceView = { title: string; description: string; default: b
 
 export type InstallPlan = {
 	entry: string;
-	/** `compose`, or `native` for a program installed into a person's home folder. */
-	kind?: 'compose' | 'native';
+	/** `compose`, `native` for a program installed into a person's home folder, or `package` for one
+	 * installed with the system package manager as root. */
+	kind?: 'compose' | 'native' | 'package';
 	name: string;
 	/** Native: the Linux user the program is installed for, and the users to pick from. */
 	user?: string | null;

@@ -11,6 +11,7 @@ mod helper;
 mod helper_apps;
 mod helper_native;
 mod helper_offbox;
+mod helper_package;
 mod helper_tls;
 mod helper_units;
 mod notify_cli;

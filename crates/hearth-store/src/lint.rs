@@ -290,12 +290,25 @@ fn lint_one(s: &Source, p: &mut dyn FnMut(String)) {
         }
     }
 
-    if e.kind == crate::model::EntryKind::Native {
-        crate::lint_native::lint_native(s, p);
-        return;
+    match e.kind {
+        crate::model::EntryKind::Native => {
+            if e.package.is_some() {
+                p("package: only for entries with kind: package".into());
+            }
+            crate::lint_native::lint_native(s, p);
+            return;
+        }
+        crate::model::EntryKind::Package => {
+            crate::lint_package::lint_package(s, p);
+            return;
+        }
+        crate::model::EntryKind::Compose => {}
     }
     if e.native.is_some() {
         p("native: only for entries with kind: native".into());
+    }
+    if e.package.is_some() {
+        p("package: only for entries with kind: package".into());
     }
 
     // Compose.

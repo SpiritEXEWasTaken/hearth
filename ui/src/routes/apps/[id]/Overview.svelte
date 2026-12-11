@@ -74,7 +74,7 @@
 		</div>
 
 		<StoreCard {app} justInstalled={page.url.searchParams.has('installed')} />
-		{#if app.kind === 'native'}
+		{#if app.kind === 'native' || app.kind === 'package'}
 			{#key app.id}<NativeCard {app} {canChange} {job} {onchange} />{/key}
 		{/if}
 		{#if app.kind === 'compose'}

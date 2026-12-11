@@ -30,8 +30,10 @@ pub fn size_text(mb: u64) -> String {
 pub fn badges(a: &IndexApp) -> Vec<(&'static str, String)> {
     let b = &a.badges;
     let mut v = Vec::new();
-    if a.kind == crate::model::EntryKind::Native {
-        v.push(("native", "Installs a program".to_string()));
+    match a.kind {
+        crate::model::EntryKind::Native => v.push(("native", "Installs a program".to_string())),
+        crate::model::EntryKind::Package => v.push(("native", "Installs a system package".to_string())),
+        crate::model::EntryKind::Compose => {}
     }
     v.push(("ram", format!("RAM {}", size_text(b.ram_mb))));
     let dl = b

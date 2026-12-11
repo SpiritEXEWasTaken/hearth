@@ -667,19 +667,23 @@ async fn update(
     Json(b): Json<DryRun>,
 ) -> ApiResult<Value> {
     p.require(scopes::READ)?;
-    // A program from the store updates by running the entry's own update steps.
+    // A program from the store updates by running the entry's own update steps (a native entry:
+    // the user's own update command; a package entry: apt).
     if let Some(d) = super::kinds::find(&st, &app).await
-        && d.kind == hearth_core::model::AppKind::Native
+        && matches!(
+            d.kind,
+            hearth_core::model::AppKind::Native | hearth_core::model::AppKind::Package
+        )
     {
         if b.dry_run {
-            return ok(json!({ "would_update": app, "kind": "native" }));
+            return ok(json!({ "would_update": app, "kind": d.kind.as_str() }));
         }
         can_write(&p)?;
         let (st2, app2, who) = (st.clone(), app.clone(), actor(&p));
         let id = st
             .jobs
             .start(&st, "update", &app, &actor(&p), move |job| async move {
-                super::store::update_native(&st2, &job, &app2, &who).await
+                super::store::update_program(&st2, &job, &app2, &who).await
             });
         return ok(json!(JobRef { job: id }));
     }
