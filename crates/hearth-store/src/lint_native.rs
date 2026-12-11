@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 pub const RUN_ALLOWED: &[&str] = &["bash", "sh", "tar", "unzip", "uv", "pipx", "python3", "npm"];
 /// Commands a native entry may say the host needs.
 pub const NEEDS_ALLOWED: &[&str] = &[
-    "curl", "gpg", "bash", "tar", "unzip", "python3", "git", "tmux", "npm",
+    "curl", "gpg", "bash", "tar", "unzip", "python3", "git", "tmux", "npm", "bzip2",
 ];
 /// Variables every step can use.
 pub const BASE_VARS: &[&str] = &["home", "user", "scratch", "os", "arch"];
