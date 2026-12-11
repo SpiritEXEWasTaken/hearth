@@ -192,16 +192,20 @@ fn check_steps(hosts: &[String], steps: &[PackageStepDef]) -> Result<(), String>
             }
             PackageStepDef::AptUpdate { repo } => {
                 check_file(&at, repo, &[".list"])?;
-                if writes_repo && !repos.contains(repo.as_str()) {
-                    return Err(format!(
-                        "{at}: '{repo}' isn't written by an earlier repository step"
-                    ));
-                }
-                let path = Path::new(APT_LIST_DIR).join(repo);
-                if !path.is_file() {
-                    return Err(format!(
-                        "{at}: {APT_LIST_DIR}/{repo} doesn't exist, so there is nothing to refresh"
-                    ));
+                // A file an earlier step in this same list writes is not on disk yet, so it needs no
+                // check here. A file from an earlier run must already be there.
+                if !repos.contains(repo.as_str()) {
+                    if writes_repo {
+                        return Err(format!(
+                            "{at}: '{repo}' isn't written by an earlier repository step"
+                        ));
+                    }
+                    let path = Path::new(APT_LIST_DIR).join(repo);
+                    if !path.is_file() {
+                        return Err(format!(
+                            "{at}: {APT_LIST_DIR}/{repo} doesn't exist, so there is nothing to refresh"
+                        ));
+                    }
                 }
             }
             PackageStepDef::AptInstall { package } | PackageStepDef::AptRemove { package } => {
@@ -664,11 +668,13 @@ mod tests {
         let steps = vec![
             key(),
             repo(),
+            PackageStepDef::AptUpdate {
+                repo: "claude-desktop.list".into(),
+            },
             PackageStepDef::AptInstall {
                 package: "claude-desktop".into(),
             },
         ];
-        // apt_update needs the written file, so it is checked on its own below.
         assert_eq!(check_steps(&hosts(), &steps), Ok(()));
         let remove = vec![
             PackageStepDef::AptRemove {
@@ -707,6 +713,44 @@ mod tests {
             }];
             assert!(check_steps(&hosts(), &steps).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn an_update_list_uses_the_repository_the_install_wrote() {
+        // Nothing writes this file in this list, so it has to be on disk already.
+        let update = vec![
+            PackageStepDef::AptUpdate {
+                repo: "no-such-repository.list".into(),
+            },
+            PackageStepDef::AptInstall {
+                package: "claude-desktop".into(),
+            },
+        ];
+        assert!(
+            check_steps(&hosts(), &update)
+                .unwrap_err()
+                .contains("there is nothing to refresh")
+        );
+        let alone = vec![PackageStepDef::AptUpdate {
+            repo: "no-such-repository.list".into(),
+        }];
+        assert!(
+            check_steps(&hosts(), &alone)
+                .unwrap_err()
+                .contains("there is nothing to refresh")
+        );
+        // Refreshing before the step that writes the file is still refused.
+        let early = vec![
+            PackageStepDef::AptUpdate {
+                repo: "claude-desktop.list".into(),
+            },
+            repo(),
+        ];
+        assert!(
+            check_steps(&hosts(), &early)
+                .unwrap_err()
+                .contains("isn't written by an earlier repository step")
+        );
     }
 
     #[test]
