@@ -250,6 +250,12 @@ fn log_request(req: &Request, uid: u32) {
         Request::NativeRemovePaths { user, paths } => {
             tracing::info!(uid, user, ?paths, "remove native entry files")
         }
+        Request::PackageEntryRun { app, steps, .. } => {
+            tracing::info!(uid, app, steps = steps.len(), "run a package entry")
+        }
+        Request::PackageEntryVersion { package } => {
+            tracing::debug!(uid, package, "package entry version")
+        }
         Request::PackageChange {
             action,
             names,
@@ -410,6 +416,10 @@ async fn handle(req: Request, cfg: &HelperConfig, out: &mut Out<'_>) -> Response
         Request::NativeRemovePaths { user, paths } => helper_native::remove_paths(&user, &paths),
         Request::NativeCheckTools { user, commands } => helper_native::check_tools(&user, &commands),
         Request::NativeVersion { user, argv } => helper_native::version(&user, &argv).await,
+        Request::PackageEntryRun { app, hosts, steps } => {
+            crate::helper_package::run(cfg, &app, &hosts, &steps, out).await
+        }
+        Request::PackageEntryVersion { package } => crate::helper_package::version(&package).await,
         Request::ListUsers => Ok(serde_json::json!(
             helper_native::people()
                 .into_iter()

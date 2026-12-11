@@ -1,6 +1,7 @@
 <script lang="ts">
-	// A program Hearth installed into a person's home folder (`kind: native`): its version, and
-	// the Update button that runs the store entry's own update steps. No Docker here.
+	// A program Hearth installed: into a person's home folder (`kind: native`) or as a system
+	// package with apt (`kind: package`). Its version, and the Update button that runs the store
+	// entry's own update steps. No Docker here.
 	import { onMount } from 'svelte';
 	import { get, post, errorText } from '#lib/api.ts';
 	import type { AppDetail, AppStoreInfo, StoreEntry } from '#lib/types.ts';
@@ -33,7 +34,7 @@
 		const e = await get<{ entry: StoreEntry }>(`/v1/store/apps/${encodeURIComponent(info.entry)}`).catch(
 			() => null
 		);
-		program = e?.entry?.kind === 'native';
+		program = e?.entry?.kind === 'native' || e?.entry?.kind === 'package';
 	}
 	onMount(load);
 
@@ -48,7 +49,7 @@
 </script>
 
 <div class="card stack" data-testid="native-card">
-	<h2>Program</h2>
+	<h2>{app.kind === 'package' ? 'System package' : 'Program'}</h2>
 	{#if error}<div class="notice bad">{error}</div>{/if}
 	<dl>
 		<dt>Installed version</dt>
@@ -57,8 +58,13 @@
 			<dt>Store entry</dt>
 			<dd>{entryName}</dd>
 		{/if}
-		<dt>Runs</dt>
-		<dd>only when its user starts it{#if app.unit}; its service is {app.unit.active_state}{/if}</dd>
+		{#if app.kind === 'package'}
+			<dt>Installed</dt>
+			<dd>for every user on this server, with apt</dd>
+		{:else}
+			<dt>Runs</dt>
+			<dd>only when its user starts it{#if app.unit}; its service is {app.unit.active_state}{/if}</dd>
+		{/if}
 	</dl>
 	{#if program && canChange}
 		<div class="row">
@@ -67,7 +73,12 @@
 			</button>
 		</div>
 		<p class="muted small">
-			Hearth runs the store entry's own update steps for this user. If they fail, nothing else changes.
+			{#if app.kind === 'package'}
+				Hearth runs the store entry's own update steps: apt installs the newer version. If they fail, nothing
+				else changes.
+			{:else}
+				Hearth runs the store entry's own update steps for this user. If they fail, nothing else changes.
+			{/if}
 		</p>
 	{:else if canChange}
 		<p class="muted small">

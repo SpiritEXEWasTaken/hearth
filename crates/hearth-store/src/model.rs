@@ -151,12 +151,16 @@ pub struct Entry {
     /// Guided setup: questions, first-run steps and a checklist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<crate::setup::Setup>,
-    /// `compose` (default) or `native`: a program installed for a Linux user, with no Docker.
+    /// `compose` (default), `native` (a program in one Linux user's home) or `package` (a
+    /// program from the system package manager, for the whole host).
     #[serde(default, skip_serializing_if = "EntryKind::is_compose")]
     pub kind: EntryKind,
     /// How a `native` entry installs, updates and is removed. Required when `kind: native`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeSpec>,
+    /// How a `package` entry installs, updates and is removed. Required when `kind: package`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<PackageSpec>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -165,11 +169,17 @@ pub enum EntryKind {
     #[default]
     Compose,
     Native,
+    Package,
 }
 
 impl EntryKind {
     pub fn is_compose(&self) -> bool {
         *self == EntryKind::Compose
+    }
+
+    /// A program Hearth installs without Docker (`native` or `package`).
+    pub fn is_program(&self) -> bool {
+        *self != EntryKind::Compose
     }
 }
 
@@ -286,6 +296,109 @@ pub struct NativeService {
     /// Ticked when the install form opens.
     #[serde(default)]
     pub default: bool,
+}
+
+/// A program installed with the system package manager (apt), for the whole host.
+///
+/// Everything a package entry runs is a typed [`PackageStep`], never free shell text, so the
+/// store's CI can check every address and the install plan can list exactly what will happen.
+/// The steps need root: they run through Hearth's helper as root, and only after the person
+/// confirms the plan on the install form.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PackageSpec {
+    /// The package the manager installs, updates and removes (`claude-desktop`).
+    pub name: String,
+    /// Hosts the steps may contact. Every address in a step must be on one of them.
+    pub hosts: Vec<String>,
+    /// An address that must exist (CI requests it), e.g. the repository's `Release` file.
+    pub check_url: String,
+    /// The systems the package is built for: `ID` from `/etc/os-release` and the oldest release
+    /// that works. An empty list means any Debian-based system.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub distros: Vec<Distro>,
+    /// How the package is checked, in plain words (apt checks the repository's own signature).
+    pub integrity: Integrity,
+    pub install: Vec<PackageStep>,
+    pub update: Vec<PackageStep>,
+    /// Run on uninstall: remove the package, then forget the repository it came from.
+    pub remove: Vec<PackageStep>,
+    /// A command that prints the installed version (`dpkg-query -W -f=${Version} <name>`).
+    pub version: Vec<String>,
+}
+
+/// One system the package is built for: `ID` in `/etc/os-release` (`debian`, `ubuntu`) and the
+/// oldest release that works (`12`, `22.04`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Distro {
+    pub id: String,
+    pub min_version: String,
+}
+
+/// One step of a `package` entry. In YAML a step is a one-key map: `- apt_install: {package: x}`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum PackageStep {
+    /// Download the repository's key, check its fingerprint and write it to
+    /// `/usr/share/keyrings/<keyring>`.
+    AptKey { apt_key: AptKey },
+    /// Write `/etc/apt/sources.list.d/<file>` with one `deb` line for this repository.
+    AptRepo { apt_repo: AptRepo },
+    /// Refresh the package lists from the repository an `apt_repo` step wrote.
+    AptUpdate { apt_update: AptUpdate },
+    /// Install the package (and what it needs) with apt.
+    AptInstall { apt_install: AptInstall },
+    /// Remove the package, keeping its settings.
+    AptRemove { apt_remove: AptRemove },
+    /// Remove the repository file and its key from the host (uninstall).
+    AptForget { apt_forget: AptForget },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AptKey {
+    pub url: String,
+    /// File name under `/usr/share/keyrings` (`claude-desktop-archive-keyring.asc`).
+    pub keyring: String,
+    /// The only fingerprint the key may have: 40 upper-case hex digits.
+    pub fingerprint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AptRepo {
+    /// File name under `/etc/apt/sources.list.d` (`claude-desktop.list`).
+    pub file: String,
+    /// The repository's base address, without a suite (`https://downloads.claude.ai/claude-desktop/apt/stable`).
+    pub url: String,
+    pub suite: String,
+    pub components: Vec<String>,
+    /// The key file an earlier `apt_key` step writes; the line points at it with `signed-by=`.
+    pub keyring: String,
+    /// CPU architectures the repository publishes (`amd64`, `arm64`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub architectures: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AptUpdate {
+    /// The repository file this refresh covers, from an earlier `apt_repo` step.
+    pub repo: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AptInstall {
+    pub package: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AptRemove {
+    pub package: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AptForget {
+    /// The repository file an `apt_repo` step wrote.
+    pub file: String,
+    /// The key an `apt_key` step wrote.
+    pub keyring: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

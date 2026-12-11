@@ -145,8 +145,8 @@ pub fn load_repo(root: &Path) -> Result<Vec<Source>, Vec<String>> {
                 continue;
             }
         };
-        // A native entry has no compose file (the lint reports one that has).
-        let compose = if entry.kind == crate::model::EntryKind::Native {
+        // A native or package entry has no compose file (the lint reports one that has).
+        let compose = if entry.kind.is_program() {
             std::fs::read_to_string(dir.join("compose.yaml")).unwrap_or_default()
         } else {
             match read("compose.yaml") {

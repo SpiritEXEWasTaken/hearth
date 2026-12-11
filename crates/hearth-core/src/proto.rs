@@ -351,6 +351,24 @@ pub enum Request {
     },
     /// Read-only: real Linux users (uid 1000 and up) with a home folder, for the install form.
     ListUsers,
+
+    // ----- Store package entries: a program installed with the system package manager -----
+    /// Runs a `kind: package` entry's typed steps as root. This is the only request that writes
+    /// outside Hearth's own folders: the apt files a package entry names
+    /// (`/etc/apt/sources.list.d/<name>.list`, `/usr/share/keyrings/<name>.asc`) and what apt does
+    /// to `/usr`. The helper checks every address, file name and fingerprint again before it
+    /// runs anything, and it only ever does what the steps say: no shell text. Streams progress
+    /// lines.
+    PackageEntryRun {
+        app: String,
+        /// Hosts the steps may contact (every address must be on one of them).
+        hosts: Vec<String>,
+        steps: Vec<PackageStepDef>,
+    },
+    /// Read-only: the installed version of a package (`dpkg-query`), or none.
+    PackageEntryVersion {
+        package: String,
+    },
 }
 
 /// One step of a native entry (the store's `kind: native` entries).
@@ -385,6 +403,68 @@ pub enum NativeStep {
     },
     /// Run a program (an argument list, no shell) as the user, inside `{scratch}`.
     Run { argv: Vec<String> },
+}
+
+/// One step of a `kind: package` entry (a program from the system package manager).
+///
+/// Every step is a fixed operation with checked arguments: there is no shell and no free command
+/// text, so the helper can say exactly what an entry does to the host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
+pub enum PackageStepDef {
+    /// Download the repository key, check its fingerprint, and write it to
+    /// `/usr/share/keyrings/<keyring>`.
+    AptKey {
+        url: String,
+        keyring: String,
+        fingerprint: String,
+    },
+    /// Write `/etc/apt/sources.list.d/<file>`: one `deb` line for this repository, signed by the
+    /// key the raw `keyring` holds.
+    AptRepo {
+        file: String,
+        url: String,
+        suite: String,
+        components: Vec<String>,
+        keyring: String,
+        architectures: Vec<String>,
+    },
+    /// `apt-get update` for the repository an `apt_repo` step wrote.
+    AptUpdate { repo: String },
+    /// `apt-get install` of the package, with its dependencies and recommends.
+    AptInstall { package: String },
+    /// `apt-get remove` of the package, keeping its settings.
+    AptRemove { package: String },
+    /// Remove the repository file and its key from the host.
+    AptForget { file: String, keyring: String },
+}
+
+/// The folder package entries write their key into (as root).
+pub const APT_KEYRING_DIR: &str = "/usr/share/keyrings";
+/// The folder package entries write their repository file into (as root).
+pub const APT_LIST_DIR: &str = "/etc/apt/sources.list.d";
+/// Most steps one package entry may have, in each list.
+pub const PACKAGE_MAX_STEPS: usize = 20;
+
+/// A file name a package entry may write in the apt folders: plain, no folder, no `..`, and with
+/// the ending that folder uses (`.list` for the repository file, `.asc` or `.gpg` for the key).
+pub fn is_valid_apt_file(n: &str, endings: &[&str]) -> bool {
+    !n.is_empty()
+        && n.len() <= 100
+        && !n.starts_with('.')
+        && !n.contains("..")
+        && endings.iter().any(|e| n.ends_with(e) && n.len() > e.len())
+        && n.chars().all(|c| c.is_ascii_alphanumeric() || "._-+".contains(c))
+}
+
+/// An apt distribution, suite or component word: letters, digits and `._+-~/`, no spaces and no
+/// leading `-` (so it can never be read as an apt option).
+pub fn is_valid_apt_word(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._+-~/:".contains(c))
 }
 
 /// Most steps one native entry may have.

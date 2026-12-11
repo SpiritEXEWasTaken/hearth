@@ -216,8 +216,16 @@ pub async fn summary(st: &State, id: &str, d: &AppDefinition) -> AppDetail {
                 }
                 (None, AppKind::Package) => {
                     let pkg = d.package.clone().unwrap_or_else(|| id.to_string());
-                    let backend = d.package_backend.clone().unwrap_or_else(|| "native".into());
-                    if package_installed(st, &pkg, &backend).await {
+                    // A package from the store has a version command: ask apt itself, so the page
+                    // works on a server where PackageKit isn't installed.
+                    let installed = match &d.version_cmd {
+                        Some(_) => super::store::package_version(st, &pkg).await.is_some(),
+                        None => {
+                            let backend = d.package_backend.clone().unwrap_or_else(|| "native".into());
+                            package_installed(st, &pkg, &backend).await
+                        }
+                    };
+                    if installed {
                         package_note = Some("installed");
                         AppState::Running
                     } else {
@@ -677,6 +685,29 @@ pub async fn set_running(
 }
 
 pub async fn remove(st: &State, job: &JobHandle, id: &str, d: &AppDefinition) -> Result<Value, JobError> {
+    if d.kind == AppKind::Package {
+        // A package Hearth installed from the store goes the way it came: the entry's own remove
+        // steps, as root. A package Hearth only lists stays installed.
+        if let Some(entry) = super::store::linked_entry(st, id, None)
+            && let Some((_, b)) = st.store.bundle(&entry)
+            && let Some(spec) = &b.entry.package
+            && !spec.remove.is_empty()
+        {
+            job.log(format!("removing {} with apt as root", b.entry.name));
+            let steps = super::store::package_steps(&spec.remove).map_err(JobError::failed)?;
+            st.helper
+                .call_stream(
+                    &Request::PackageEntryRun {
+                        app: id.to_string(),
+                        hosts: spec.hosts.clone(),
+                        steps,
+                    },
+                    |l| job.log(format!("  {l}")),
+                )
+                .await
+                .map_err(|e| JobError::failed(format!("the package couldn't be removed: {e}")))?;
+        }
+    }
     if d.kind == AppKind::Native {
         // A program with no service was never given a unit, so don't claim to have stopped one.
         let had_unit = d.exec.is_some();

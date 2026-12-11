@@ -16,10 +16,12 @@ use super::db::SetupStatus;
 use super::engine::{self, InstallRequest};
 use super::jobs::{JobError, JobHandle};
 use hearth_core::model::{AppDefinition, AppKind};
-use hearth_core::proto::{self, DataDirRequest, NativeStep, Request, UnitAction};
+use hearth_core::proto::{self, DataDirRequest, NativeStep, PackageStepDef, Request, UnitAction};
 use hearth_store::catalog::{self, Bundle, ImageInfo, Index, IndexApp};
 use hearth_store::lint::{find_vars, images_of};
-use hearth_store::model::{Entry, EntryKind, HttpsNeed, OptionKind, Step};
+use hearth_store::model::{
+    Entry, EntryKind, HttpsNeed, IntegrityMethod, OptionKind, PackageSpec, PackageStep, Step,
+};
 use hearth_store::resolve::{self, Hardware};
 use hearth_store::setup::{Library, Setup};
 use serde::{Deserialize, Serialize};
@@ -628,8 +630,11 @@ async fn port_owners(st: &State) -> HashMap<(String, u16), String> {
 
 /// Plans an install, including the host checks of the chosen add-ons.
 pub async fn plan(st: &State, id: &str, a: &Answers) -> Result<InstallPlan, String> {
-    if is_native(st, id) {
-        return plan_native(st, id, a).await;
+    // A program entry (native or package) has no Docker parts; its own planner says what happens.
+    match entry_kind(st, id) {
+        Some(EntryKind::Native) => return plan_native(st, id, a).await,
+        Some(EntryKind::Package) => return plan_package(st, id, a).await,
+        _ => {}
     }
     let mut p = plan_one(st, id, a).await?;
     let (_, bundle) = st
@@ -1303,10 +1308,9 @@ async fn plan_one(st: &State, id: &str, a: &Answers) -> Result<InstallPlan, Stri
 
 // ----- native entries: a program installed into one person's home folder -----
 
-fn is_native(st: &State, id: &str) -> bool {
-    st.store
-        .bundle(id)
-        .is_some_and(|(_, b)| b.entry.kind == EntryKind::Native)
+/// The kind of a store entry, when it is in the store at all.
+fn entry_kind(st: &State, id: &str) -> Option<EntryKind> {
+    st.store.bundle(id).map(|(_, b)| b.entry.kind)
 }
 
 /// The real users on this host (uid 1000 and up, with a home folder).
@@ -1947,6 +1951,10 @@ pub async fn install(
         out["failed_addons"] = json!([]);
         return Ok(out);
     }
+    if p.kind == "package" {
+        // No add-ons, options, ports or data folders: the steps are the whole plan.
+        return install_package(st, job, id, a, actor).await;
+    }
     let parent = a.parent.clone();
     let mut out = install_one(st, job, id, a, actor).await?;
     if let Some(parent) = parent {
@@ -2322,6 +2330,470 @@ pub async fn uninstall_native(
     super::kinds::remove(st, job, app, def).await?;
     job.log(format!("{app} is uninstalled (its settings stay where they are)"));
     Ok(json!({ "removed": removed }))
+}
+
+// ----- package entries: a program installed with the system package manager (apt) -----
+
+/// Turns the entry's typed steps into the helper's (the two types are the same data).
+pub fn package_steps(steps: &[PackageStep]) -> Result<Vec<PackageStepDef>, String> {
+    steps
+        .iter()
+        .map(|s| {
+            Ok(match s {
+                PackageStep::AptKey { apt_key: k } => PackageStepDef::AptKey {
+                    url: k.url.clone(),
+                    keyring: k.keyring.clone(),
+                    fingerprint: k.fingerprint.clone(),
+                },
+                PackageStep::AptRepo { apt_repo: r } => PackageStepDef::AptRepo {
+                    file: r.file.clone(),
+                    url: r.url.clone(),
+                    suite: r.suite.clone(),
+                    components: r.components.clone(),
+                    keyring: r.keyring.clone(),
+                    architectures: r.architectures.clone(),
+                },
+                PackageStep::AptUpdate { apt_update: u } => {
+                    PackageStepDef::AptUpdate { repo: u.repo.clone() }
+                }
+                PackageStep::AptInstall { apt_install: i } => PackageStepDef::AptInstall {
+                    package: i.package.clone(),
+                },
+                PackageStep::AptRemove { apt_remove: r } => PackageStepDef::AptRemove {
+                    package: r.package.clone(),
+                },
+                PackageStep::AptForget { apt_forget: f } => PackageStepDef::AptForget {
+                    file: f.file.clone(),
+                    keyring: f.keyring.clone(),
+                },
+            })
+        })
+        .collect()
+}
+
+/// The first and last 8 characters of a fingerprint, for a message.
+fn short_fingerprint(f: &str) -> String {
+    let n = f.chars().count();
+    if n <= 16 {
+        return f.to_string();
+    }
+    let head: String = f.chars().take(8).collect();
+    let tail: String = f.chars().skip(n - 8).collect();
+    format!("{head}…{tail}")
+}
+
+/// One step in plain words, for the install plan and the app's page.
+fn package_step_text(step: &PackageStep) -> String {
+    match step {
+        PackageStep::AptKey { apt_key: k } => format!(
+            "Fetches the key from {} and checks it really is {} before trusting it",
+            k.url,
+            short_fingerprint(&k.fingerprint)
+        ),
+        PackageStep::AptRepo { apt_repo: r } => format!(
+            "Adds the repository {} (suite {}, {}) in a file under /etc/apt/sources.list.d",
+            r.url,
+            r.suite,
+            r.components.join(" ")
+        ),
+        PackageStep::AptUpdate { apt_update: u } => {
+            format!("Refreshes the package lists from {}", u.repo)
+        }
+        PackageStep::AptInstall { apt_install: i } => {
+            format!("Installs {} and what it needs with apt", i.package)
+        }
+        PackageStep::AptRemove { apt_remove: r } => {
+            format!("Removes the package {} with apt (its settings stay)", r.package)
+        }
+        PackageStep::AptForget { apt_forget: f } => {
+            format!("Removes the repository {} and its key from this server", f.file)
+        }
+    }
+}
+
+/// A distro name as a person reads it (`debian` → `Debian`).
+fn distro_title(id: &str) -> String {
+    let mut c = id.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+/// What the entry supports, in words: "Ubuntu 22.04 or newer, Debian 12 or newer".
+fn distro_words(spec: &PackageSpec) -> String {
+    spec.distros
+        .iter()
+        .map(|d| format!("{} {} or newer", distro_title(&d.id), d.min_version))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The system this server runs, as a person reads it.
+fn host_system(os: &crate::sysupdate::OsRelease) -> String {
+    if !os.pretty_name.is_empty() {
+        return os.pretty_name.clone();
+    }
+    match (os.id.is_empty(), os.version_id.is_empty()) {
+        (false, false) => format!("{} {}", distro_title(&os.id), os.version_id),
+        (false, true) => distro_title(&os.id),
+        _ => "an unknown system".to_string(),
+    }
+}
+
+/// Is this the system the entry names? `id_like` counts too, so a derived system (Linux Mint is
+/// Ubuntu) is checked against Ubuntu's rule.
+async fn plan_package(st: &State, id: &str, a: &Answers) -> Result<InstallPlan, String> {
+    let (_app, bundle) = st
+        .store
+        .bundle(id)
+        .ok_or_else(|| format!("the store has no app '{id}' (refresh the store?)"))?;
+    let e = &bundle.entry;
+    let spec = e
+        .package
+        .as_ref()
+        .ok_or_else(|| format!("the store entry {} has no package section", e.id))?;
+    let mut checks = Vec::new();
+
+    // Name.
+    let (all, _) = super::apps::list(st).await;
+    let taken = |n: &str| all.iter().any(|x| x.summary.id == n);
+    let wanted = a.name.clone().unwrap_or_else(|| e.app_name.clone());
+    let name = if a.name.is_none() && taken(&wanted) {
+        (2..100)
+            .map(|i| format!("{wanted}-{i}"))
+            .find(|n| !taken(n))
+            .unwrap_or(wanted)
+    } else {
+        wanted
+    };
+    if !proto::is_valid_hearth_app_name(&name) {
+        checks.push(check(
+            "error",
+            "name",
+            format!("'{name}' can't be an app name: use lowercase letters, digits and '-'"),
+        ));
+    } else if taken(&name) {
+        checks.push(check(
+            "error",
+            "name",
+            format!("an app named '{name}' already exists; pick another name"),
+        ));
+    }
+
+    // CPU type.
+    let arch = hearth_registry::Platform::host().architecture;
+    if !e.requirements.architectures.contains(&arch) {
+        checks.push(check(
+            "error",
+            "cpu",
+            format!(
+                "{} doesn't run on this server's CPU ({arch}); it supports {}",
+                e.name,
+                e.requirements.architectures.join(", ")
+            ),
+        ));
+    } else {
+        checks.push(check("ok", "cpu", format!("Runs on this CPU ({arch})")));
+    }
+
+    // The system: apt only works on Debian-based systems, and an entry may name the ones it is
+    // built for. This is a guess the helper checks again before it touches anything.
+    let os = crate::sysupdate::os_release();
+    let host = host_system(&os);
+    let family = |x: &str| os.id == x || os.id_like.iter().any(|l| l == x);
+    if spec.distros.is_empty() {
+        if family("debian") || family("ubuntu") {
+            checks.push(check(
+                "ok",
+                "system",
+                format!("{host} uses apt, which this entry needs"),
+            ));
+        } else {
+            checks.push(check(
+                "error",
+                "system",
+                format!(
+                    "{} installs with apt, which {host} doesn't have; it needs Ubuntu or Debian",
+                    e.name
+                ),
+            ));
+        }
+    } else {
+        let words = distro_words(spec);
+        let found = spec
+            .distros
+            .iter()
+            .find(|d| os.id == d.id || os.id_like.iter().any(|l| l == &d.id));
+        match found {
+            None => checks.push(check(
+                "error",
+                "system",
+                format!("{} needs {words}; this server runs {host}", e.name),
+            )),
+            Some(_) if os.version_id.is_empty() => checks.push(check(
+                "warn",
+                "system",
+                format!(
+                    "Hearth can't read this server's version ({host}); {} needs {words}. The install tries anyway",
+                    e.name
+                ),
+            )),
+            Some(d) => {
+                if crate::sysupdate::reboot::version_cmp(&os.version_id, &d.min_version)
+                    == std::cmp::Ordering::Less
+                {
+                    checks.push(check(
+                        "error",
+                        "system",
+                        format!("{} needs {words}; this server runs {host}", e.name),
+                    ));
+                } else {
+                    checks.push(check(
+                        "ok",
+                        "system",
+                        format!("{host} is supported: this needs {words}"),
+                    ));
+                }
+            }
+        }
+    }
+
+    // RAM: an app with a window needs more than its install size, but say what it asks for.
+    let facts = host_facts(st, Vec::new()).await;
+    if e.requirements.ram_mb > 0 && facts.mem_total_mb < e.requirements.ram_mb {
+        checks.push(check(
+            "warn",
+            "ram",
+            format!(
+                "{} asks for at least {} of RAM; this server has {}",
+                e.name,
+                size_text(e.requirements.ram_mb),
+                size_text(facts.mem_total_mb)
+            ),
+        ));
+    }
+
+    // What it contacts, and how the package is checked.
+    checks.push(check(
+        "info",
+        "network",
+        format!(
+            "Contacts only: {} (checked by the helper before every download)",
+            spec.hosts.join(", ")
+        ),
+    ));
+    if spec.integrity.method == IntegrityMethod::Checksum {
+        checks.push(check(
+            "info",
+            "integrity",
+            format!("{} (a checksum from the same server)", spec.integrity.text),
+        ));
+    } else {
+        checks.push(check("ok", "integrity", spec.integrity.text.clone()));
+    }
+    checks.push(check(
+        "info",
+        "system",
+        format!(
+            "Installs the system package '{}' as root, for every user on this server",
+            spec.name
+        ),
+    ));
+
+    // Already installed?
+    if let Some(x) = all.iter().find(|x| {
+        x.summary.id == name
+            || (x.summary.kind == AppKind::Package
+                && linked_entry(st, &x.summary.id, x.store_app_id.as_deref()).as_deref() == Some(id))
+    }) {
+        checks.push(check(
+            "info",
+            "name",
+            format!("{} is already on this server as '{}'", e.name, x.summary.id),
+        ));
+    }
+
+    let steps: Vec<String> = spec.install.iter().map(package_step_text).collect();
+    let remove: Vec<String> = spec.remove.iter().map(package_step_text).collect();
+    let ok = checks.iter().all(|c| c.level != "error");
+    Ok(InstallPlan {
+        entry: id.to_string(),
+        kind: "package".into(),
+        name,
+        user: None,
+        users: Vec::new(),
+        steps,
+        integrity: Some(spec.integrity.text.clone()),
+        remove,
+        service: None,
+        notice: e.notice.clone(),
+        answers: BTreeMap::new(),
+        options: Vec::new(),
+        variants: Vec::new(),
+        ports: Vec::new(),
+        checks,
+        ok,
+        download_mb: 0,
+        disk_needed_mb: 0,
+        https: false,
+        data_dir: String::new(),
+        compose: String::new(),
+        addons: Vec::new(),
+        setup: None,
+        web_port: None,
+        env: BTreeMap::new(),
+        generate: BTreeMap::new(),
+    })
+}
+
+/// The version apt reports for a package (None when it isn't installed).
+pub async fn package_version(st: &State, package: &str) -> Option<String> {
+    st.helper
+        .call(&Request::PackageEntryVersion {
+            package: package.to_string(),
+        })
+        .await
+        .ok()
+        .and_then(|v| v.get("version").and_then(Value::as_str).map(str::to_string))
+}
+
+/// Installs a package entry: the steps as root, then the app record. Nothing is written to the app
+/// folder before the steps succeed.
+async fn install_package(
+    st: &State,
+    job: &JobHandle,
+    id: &str,
+    a: Answers,
+    actor: &str,
+) -> Result<Value, JobError> {
+    let p = plan_package(st, id, &a).await.map_err(JobError::failed)?;
+    for c in &p.checks {
+        if c.level != "ok" {
+            job.log(format!("{}: {}", c.level, c.message));
+        }
+    }
+    if !p.ok {
+        let errs: Vec<String> = p
+            .checks
+            .iter()
+            .filter(|c| c.level == "error")
+            .map(|c| c.message.clone())
+            .collect();
+        return Err(JobError::failed(errs.join("; ")));
+    }
+    let (app, bundle) = st
+        .store
+        .bundle(id)
+        .ok_or_else(|| JobError::failed("the store entry vanished"))?;
+    let e = &bundle.entry;
+    let spec = e
+        .package
+        .as_ref()
+        .ok_or_else(|| JobError::failed("the store entry has no package section"))?;
+    let steps = package_steps(&spec.install).map_err(JobError::failed)?;
+    job.log(format!(
+        "installing {} with apt as root ({} steps, contacts only {})",
+        e.name,
+        steps.len(),
+        spec.hosts.join(", ")
+    ));
+    let out = st
+        .helper
+        .call_stream(
+            &Request::PackageEntryRun {
+                app: p.name.clone(),
+                hosts: spec.hosts.clone(),
+                steps,
+            },
+            |l| job.log(format!("  {l}")),
+        )
+        .await
+        .map_err(|e| JobError::failed(format!("the install failed: {e}")))?;
+
+    let def = AppDefinition {
+        kind: AppKind::Package,
+        title: e.name.clone(),
+        icon: Some(st.store.icon_url(&app)),
+        package: Some(spec.name.clone()),
+        // apt, not Flatpak: the system's own package manager.
+        package_backend: Some("native".into()),
+        version_cmd: Some(spec.version.clone()),
+        ..Default::default()
+    };
+    let detail = super::kinds::add(st, job, &p.name, &def, false, actor).await?;
+    st.with_db(|db| db.set_store_link(&p.name, Some(id)))
+        .map_err(|e| JobError::failed(e.to_string()))?;
+    let version = package_version(st, &spec.name).await;
+    if let Some(v) = &version {
+        job.log(v.to_string());
+    }
+    job.log(format!("{} is installed as '{}'", e.name, p.name));
+    let mut result = json!({
+        "app": p.name,
+        "entry": id,
+        "version": version,
+        "last_output": out.get("last_output").cloned().unwrap_or(Value::Null),
+    });
+    result["app_detail"] = detail;
+    Ok(result)
+}
+
+/// The Update button for a program from the store: a `kind: native` entry (one user's home) or a
+/// `kind: package` entry (apt, for the whole server).
+pub async fn update_program(st: &State, job: &JobHandle, app: &str, actor: &str) -> Result<Value, JobError> {
+    let def = super::kinds::find(st, app)
+        .await
+        .ok_or_else(|| JobError::failed(format!("{app} isn't a service, native, link or package app")))?;
+    match def.kind {
+        AppKind::Native => update_native(st, job, app, actor).await,
+        AppKind::Package => update_package(st, job, app, &def).await,
+        _ => Err(JobError::failed(format!("{app} isn't a program app"))),
+    }
+}
+
+/// Runs a package entry's update steps: apt installs the newer version of the same package.
+async fn update_package(
+    st: &State,
+    job: &JobHandle,
+    app: &str,
+    def: &AppDefinition,
+) -> Result<Value, JobError> {
+    let id = linked_entry(st, app, None)
+        .ok_or_else(|| JobError::failed(format!("{app} isn't linked to a store entry")))?;
+    let (_, bundle) = st
+        .store
+        .bundle(&id)
+        .ok_or_else(|| JobError::failed(format!("the store has no entry '{id}' (refresh the store?)")))?;
+    let spec = bundle
+        .entry
+        .package
+        .as_ref()
+        .ok_or_else(|| JobError::failed("the store entry isn't a package entry"))?;
+    if spec.update.is_empty() {
+        return Err(JobError::failed(
+            "this entry has no update steps; update the package by hand (apt-get install --only-upgrade)",
+        ));
+    }
+    let steps = package_steps(&spec.update).map_err(JobError::failed)?;
+    job.log(format!("updating {} with apt as root", bundle.entry.name));
+    st.helper
+        .call_stream(
+            &Request::PackageEntryRun {
+                app: app.to_string(),
+                hosts: spec.hosts.clone(),
+                steps,
+            },
+            |l| job.log(format!("  {l}")),
+        )
+        .await
+        .map_err(|e| JobError::failed(format!("the update failed: {e}")))?;
+    let package = def.package.clone().unwrap_or_else(|| spec.name.clone());
+    let version = package_version(st, &package).await;
+    if let Some(v) = &version {
+        job.log(format!("now: {v}"));
+    }
+    Ok(json!({ "app": app, "version": version }))
 }
 
 // ----- links between installed apps and store entries -----

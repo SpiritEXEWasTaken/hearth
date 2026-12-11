@@ -13,7 +13,7 @@ without one are listed below it ("Not on the dashboard"), and you manage them th
 | `service` | An existing systemd unit, system or user (smbd, tailscaled, a user's `claude-remote-control`) | `hearth add service <unit> [--user NAME]` |
 | `native` | A program Hearth runs as a hardened systemd service it writes | `hearth add native <name> --exec "/path/prog args" [--user NAME]` |
 | `link` | A shortcut to something Hearth doesn't run (router, another PC); its address is checked | `hearth add link <name> --url <address>` |
-| `package` | An installed package or Flatpak app as one app, with its service if it has one | `hearth add package <name> [--flatpak] [--unit UNIT]` |
+| `package` | An installed package or Flatpak app as one app, with its service if it has one; a store entry with `kind: package` adds one itself, with apt as root | `hearth add package <name> [--flatpak] [--unit UNIT]`, or "Install" on a `kind: package` store entry |
 
 Common options: `--title`, `--icon`, `--port`/`--path` (a web page on this host) or `--url`,
 `--dashboard`/`--no-dashboard`. Each app is an `app.yaml` in `/var/lib/hearth/apps/<name>/`, with

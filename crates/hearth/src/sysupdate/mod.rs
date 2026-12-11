@@ -13,7 +13,7 @@ pub mod flatpak;
 pub mod packagekit;
 pub mod pacman;
 pub mod reboot;
-mod run;
+pub(crate) mod run;
 
 use hearth_core::model::{
     BackendInfo, PackageDetail, PackageEntry, PackagePlan, PackageResult, SystemInfo, SystemUpdate,
@@ -37,6 +37,9 @@ pub struct OsRelease {
     pub id: String,
     pub id_like: Vec<String>,
     pub pretty_name: String,
+    /// `VERSION_ID` (`12` on Debian, `24.04` on Ubuntu). Used to check a store entry's
+    /// `package.distros` before Hearth installs from its repository.
+    pub version_id: String,
 }
 
 impl OsRelease {
@@ -63,6 +66,7 @@ pub fn parse_os_release(text: &str) -> OsRelease {
             "ID" => o.id = v,
             "ID_LIKE" => o.id_like = v.split_whitespace().map(str::to_string).collect(),
             "PRETTY_NAME" => o.pretty_name = v,
+            "VERSION_ID" => o.version_id = v,
             _ => {}
         }
     }

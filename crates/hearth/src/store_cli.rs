@@ -169,9 +169,14 @@ fn print_checks(plan: &Value) {
 
 fn print_plan(plan: &Value) {
     println!("Install as: {}", s(plan, "name"));
-    // A program (no Docker): the user, what it contacts and each step.
-    if s(plan, "kind") == "native" {
-        println!("User:       {}", s(plan, "user"));
+    // A program (no Docker): the user or the package, what it contacts and each step.
+    let kind = s(plan, "kind");
+    if kind == "native" || kind == "package" {
+        if kind == "native" {
+            println!("User:       {}", s(plan, "user"));
+        } else {
+            println!("Package:    installed for the whole server, with apt (as root)");
+        }
         if let Some(t) = plan.get("integrity").and_then(Value::as_str) {
             println!("Checks:     {t}");
         }

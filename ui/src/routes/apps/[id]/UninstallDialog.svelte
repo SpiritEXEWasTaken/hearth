@@ -33,13 +33,13 @@
 			app = await get<AppDetail>(`/v1/apps/${encodeURIComponent(id)}`);
 			const a = await get<AppAddons>(`/v1/apps/${encodeURIComponent(id)}/addons`).catch(() => null);
 			addons = a?.installed ?? [];
-			if (app.kind === 'native') {
+			if (app.kind === 'native' || app.kind === 'package') {
 				const info = await get<AppStoreInfo>(`/v1/apps/${encodeURIComponent(id)}/store`).catch(() => null);
 				if (info?.entry) {
 					const e = await get<{ entry: StoreEntry }>(
 						`/v1/store/apps/${encodeURIComponent(info.entry)}`
 					).catch(() => null);
-					program = e?.entry?.kind === 'native';
+					program = e?.entry?.kind === 'native' || e?.entry?.kind === 'package';
 				}
 			}
 		} catch (e) {
@@ -106,6 +106,13 @@
 				<p>Hearth stops the program and removes its service. Its folder in Hearth is moved to <span class="mono">/var/lib/hearth/removed/</span>; the program's own files stay.</p>
 			{:else if app.kind === 'service'}
 				<p>Hearth stops showing it. <strong>The service itself keeps running</strong> as it is.</p>
+			{:else if app.kind === 'package' && program}
+				<p>
+					Hearth removes the package with apt, and the repository it added. <strong>Its settings stay</strong>,
+					so installing it again picks them up. Hearth's own record moves to <span class="mono"
+						>/var/lib/hearth/removed/</span
+					>.
+				</p>
 			{:else if app.kind === 'package'}
 				<p>Hearth stops showing it. The package stays installed.</p>
 			{:else}
