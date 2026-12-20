@@ -18,7 +18,10 @@ application/vnd.docker.distribution.manifest.list.v2+json, \
 application/vnd.oci.image.manifest.v1+json, \
 application/vnd.docker.distribution.manifest.v2+json";
 
-const MAX_TAG_PAGES: usize = 20;
+// Some repositories have hundreds of thousands of tags (Immich's machine-learning image has
+// over 230,000), and registries return them 1000 at a time in no useful order. The newest tags
+// can sit on the last page, so the cap must be high enough to reach them.
+const MAX_TAG_PAGES: usize = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Platform {

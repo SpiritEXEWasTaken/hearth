@@ -92,20 +92,35 @@ async fn blob(State(m): State<Mock>, h: HeaderMap, Path(digest): Path<String>) -
         .into_response()
 }
 
+/// 25 pages, so the test also proves pagination goes past a small page cap.
+const TAG_PAGES: usize = 25;
+
 async fn tags(State(m): State<Mock>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
     if !authorized(&h) {
         return challenge(&m);
     }
-    if !q.contains_key("last") {
-        let mut r = r#"{"name":"acme/app","tags":["1.2.3","1.2.4","latest"]}"#.into_response();
+    let page: usize = q
+        .get("last")
+        .and_then(|s| s.strip_prefix("page"))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
+    let tags = match page {
+        1 => r#"["1.2.3","1.2.4","latest"]"#,
+        p if p == TAG_PAGES => r#"["1.3.0","2.0.0","1.3.1-rc1"]"#,
+        _ => r#"["0.0.0-alpha"]"#,
+    };
+    let mut r = format!(r#"{{"name":"acme/app","tags":{tags}}}"#).into_response();
+    if page < TAG_PAGES {
+        let link = format!(
+            r#"</v2/acme/app/tags/list?n=1000&last=page{}>; rel="next""#,
+            page + 1
+        );
         r.headers_mut().insert(
             "link",
-            HeaderValue::from_static(r#"</v2/acme/app/tags/list?n=1000&last=latest>; rel="next""#),
+            HeaderValue::from_str(&link).unwrap_or(HeaderValue::from_static("")),
         );
-        r
-    } else {
-        r#"{"name":"acme/app","tags":["1.3.0","2.0.0","1.3.1-rc1"]}"#.into_response()
     }
+    r
 }
 
 async fn start() -> (Mock, RegistryClient) {
@@ -182,7 +197,8 @@ async fn tags_are_paginated_and_tracks_work_on_them() {
         Ok(t) => t,
         Err(e) => panic!("tags: {e}"),
     };
-    assert_eq!(tags.len(), 6);
+    assert_eq!(tags.len(), 3 + (TAG_PAGES - 2) + 3);
+    assert!(tags.contains(&"2.0.0".to_string()));
     let report = track::analyse("1.2.3", &tags);
     assert_eq!(report.newer_in_track.as_deref(), Some("1.3.0"));
     assert_eq!(report.newer_major.as_deref(), Some("2.0.0"));

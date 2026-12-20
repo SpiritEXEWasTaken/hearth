@@ -263,6 +263,35 @@ pub fn ports_in_use() -> HashSet<(String, u16)> {
     out
 }
 
+/// Database services whose image tag or digest changes between two compose texts.
+fn database_image_changes(old_compose: &str, new_compose: &str) -> Vec<String> {
+    let (Ok(old), Ok(new)) = (
+        hearth_casaos::ComposeFile::parse(old_compose, "compose.yaml"),
+        hearth_casaos::ComposeFile::parse(new_compose, "compose.yaml"),
+    ) else {
+        return Vec::new();
+    };
+    let old_svcs = old.services();
+    new.services()
+        .into_iter()
+        .filter(|s| {
+            let Some(image) = s.image.as_deref() else {
+                return false;
+            };
+            if !DATABASE_IMAGES.iter().any(|d| image.contains(d)) {
+                return false;
+            }
+            let before = old_svcs
+                .iter()
+                .find(|o| o.name == s.name)
+                .and_then(|o| o.image.as_deref());
+            // Only a database that was already there and changes its image needs the backup.
+            before.is_some() && before != Some(image)
+        })
+        .map(|s| s.name)
+        .collect()
+}
+
 /// Published host ports of a compose text: (protocol, port).
 pub(super) fn published_ports(compose_text: &str) -> Vec<(String, u16)> {
     let Ok(c) = hearth_casaos::ComposeFile::parse(compose_text, "compose.yaml") else {
@@ -423,6 +452,8 @@ pub async fn plan_apply(
         let old_compose = current.map(|(c, _)| c).unwrap_or("");
         plan.compose_diff = unified_diff(old_compose, &n.compose);
         plan.env_changes = env_changes(&existing_env, &n.env);
+        plan.backup_first =
+            current.is_some() && !database_image_changes(old_compose, &n.compose).is_empty();
         plan.unchanged = old_compose == n.compose && plan.env_changes.is_empty();
         // Ports: new published ports must be free (ports the app already uses are fine).
         let in_use = ports_in_use();
@@ -707,6 +738,19 @@ pub async fn apply_files(
         return Ok(json!({ "app": app, "changed": [] }));
     }
     let old_config = compose_config(st, app).await?;
+    let db_changes = database_image_changes(&old_compose, new_compose);
+    if !db_changes.is_empty() {
+        job.log(format!(
+            "a database image changes ({}): taking a backup first",
+            db_changes.join(", ")
+        ));
+        backup(st, job, app, &[], &[], true).await.map_err(|e| {
+            JobError::failed(format!(
+                "backup before the change failed, nothing was changed: {}",
+                e.message
+            ))
+        })?;
+    }
     let rev = write_files(st, app, new_compose, new_env, message, actor).await?;
     job.log(format!("saved revision {rev}: {message}"));
     let new_config = match compose_config(st, app).await {
@@ -1254,6 +1298,19 @@ pub async fn reconcile(st: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn database_image_changes_only_when_an_existing_database_changes() {
+        let old = "services:\n  web:\n    image: nginx:1\n  db:\n    image: postgres:16\n";
+        assert_eq!(
+            database_image_changes(old, &old.replace("postgres:16", "postgres:17")),
+            vec!["db".to_string()]
+        );
+        assert!(database_image_changes(old, &old.replace("nginx:1", "nginx:2")).is_empty());
+        // A database service added for the first time has no data to back up yet.
+        let added = format!("{old}  search:\n    image: postgres:16\n");
+        assert!(database_image_changes(old, &added).is_empty());
+    }
 
     #[test]
     fn changed_services_detects_new_and_modified() {

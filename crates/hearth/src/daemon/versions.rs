@@ -104,11 +104,19 @@ pub async fn version_for(state: &State, r: &ImageRef, digest: &str) -> Option<St
 }
 
 async fn tags_for(state: &State, r: &ImageRef) -> Result<Vec<String>, String> {
-    let name = r.name();
+    // Versioned key: older caches kept every raw tag, which is huge for busy repositories
+    // (and was cut off before the newest pages). They are ignored and fetched again.
+    let name = format!("v2/{}", r.name());
     if let Some(t) = state.with_db(|db| db.tag_list(&name, TAG_LIST_MAX_AGE).ok().flatten()) {
         return Ok(t);
     }
     let tags = state.registry.list_tags(r).await.map_err(|e| e.to_string())?;
+    // Only tags that look like versions can take part in a track comparison. Dropping the rest
+    // keeps the saved cache small (e.g. Immich's machine-learning image has 230,000+ build tags).
+    let tags: Vec<String> = tags
+        .into_iter()
+        .filter(|t| TagTrack::parse(t).is_some())
+        .collect();
     state.with_db(|db| db.save_tag_list(&name, &tags).ok());
     Ok(tags)
 }

@@ -191,6 +191,9 @@
 		{#if plan.env_changes.length}
 			<div class="small">Secret values changed: <span class="mono">{plan.env_changes.join(', ')}</span></div>
 		{/if}
+		{#if plan.backup_first}
+			<div class="notice">A database image changes, so Hearth makes a backup first.</div>
+		{/if}
 		{#if plan.decisions.length}
 			<div class="notice">
 				<strong>Hearth adjusted the file:</strong>

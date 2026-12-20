@@ -330,6 +330,9 @@ pub struct ApplyPlan {
     pub warnings: Vec<String>,
     /// True when nothing would change.
     pub unchanged: bool,
+    /// A database image changes, so Hearth makes a backup first (like an update does).
+    #[serde(default)]
+    pub backup_first: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

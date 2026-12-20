@@ -129,6 +129,7 @@ export interface ApplyPlan {
 	errors: string[];
 	warnings: string[];
 	unchanged: boolean;
+	backup_first: boolean;
 }
 
 export interface UpdatePlan {
