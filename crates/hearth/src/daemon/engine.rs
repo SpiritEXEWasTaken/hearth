@@ -452,8 +452,7 @@ pub async fn plan_apply(
         let old_compose = current.map(|(c, _)| c).unwrap_or("");
         plan.compose_diff = unified_diff(old_compose, &n.compose);
         plan.env_changes = env_changes(&existing_env, &n.env);
-        plan.backup_first =
-            current.is_some() && !database_image_changes(old_compose, &n.compose).is_empty();
+        plan.backup_first = current.is_some() && !database_image_changes(old_compose, &n.compose).is_empty();
         plan.unchanged = old_compose == n.compose && plan.env_changes.is_empty();
         // Ports: new published ports must be free (ports the app already uses are fine).
         let in_use = ports_in_use();
