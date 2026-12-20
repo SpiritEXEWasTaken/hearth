@@ -6,6 +6,7 @@ mod api_store;
 mod app_https;
 pub mod apps;
 mod auth;
+mod autoupdate;
 pub mod db;
 mod doctor;
 mod domain;

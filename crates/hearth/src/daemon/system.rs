@@ -529,11 +529,50 @@ pub fn valid_schedule(v: &str) -> bool {
         && m.parse::<u8>().is_ok_and(|m| m < 60)
 }
 
-/// Daily list refresh, and (only if the person set a time) nightly security updates.
+/// What the automatic update settings ask for. `at == "off"` means nothing is scheduled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoSchedule {
+    /// `off` or `HH:MM` local time.
+    pub at: String,
+    /// `off`, `security` or `all`.
+    pub os: String,
+    /// Update apps too.
+    pub apps: bool,
+}
+
+/// Combines the new settings (`auto_updates`, `os_auto_updates`, `app_auto_updates`) with the
+/// older `security_updates` setting. The old setting still works when `auto_updates` is off.
+pub fn auto_schedule(auto_updates: &str, os: &str, apps: &str, legacy_security: &str) -> AutoSchedule {
+    if valid_schedule(auto_updates) && auto_updates != "off" {
+        AutoSchedule {
+            at: auto_updates.to_string(),
+            os: if ["off", "security", "all"].contains(&os) {
+                os.to_string()
+            } else {
+                "security".to_string()
+            },
+            apps: apps == "on",
+        }
+    } else if valid_schedule(legacy_security) && legacy_security != "off" {
+        AutoSchedule {
+            at: legacy_security.to_string(),
+            os: "security".to_string(),
+            apps: false,
+        }
+    } else {
+        AutoSchedule {
+            at: "off".to_string(),
+            os: "off".to_string(),
+            apps: false,
+        }
+    }
+}
+
+/// Daily list refresh, and (only if the person set a time) the automatic OS and app updates.
 pub async fn scheduler(st: State) {
     tokio::time::sleep(FIRST_CHECK_DELAY).await;
     let mut last_check = 0i64;
-    let mut last_security_day = String::new();
+    let mut last_auto_day = String::new();
     loop {
         let t = now();
         if t - last_check >= CHECK_INTERVAL || st.system.get().checked_at == 0 {
@@ -544,31 +583,57 @@ pub async fn scheduler(st: State) {
                     run_check(&st2, &job, true).await.map(|u| json!(u))
                 });
         }
-        let at = st.with_db(|db| db.setting("security_updates"));
-        if at != "off"
+        let s = st.with_db(|db| {
+            auto_schedule(
+                &db.setting("auto_updates"),
+                &db.setting("os_auto_updates"),
+                &db.setting("app_auto_updates"),
+                &db.setting("security_updates"),
+            )
+        });
+        if s.at != "off"
             && let Ok(z) = jiff::Zoned::now().round(jiff::Unit::Minute)
         {
             let hm = format!("{:02}:{:02}", z.hour(), z.minute());
             let day = z.date().to_string();
-            if hm == at && day != last_security_day {
-                last_security_day = day;
-                let st2 = st.clone();
-                st.jobs
-                    .start(&st, "system-upgrade", LOCK, "schedule", move |job| async move {
-                        job.log("scheduled security updates");
-                        let list = run_check(&st2, &job, true).await?;
-                        let ids: Vec<String> = list
-                            .updates
-                            .iter()
-                            .filter(|u| u.security)
-                            .map(|u| u.id.clone())
-                            .collect();
-                        if ids.is_empty() {
-                            job.log("no security updates");
-                            return Ok(json!(UpgradeResult::default()));
-                        }
-                        run_upgrade(&st2, &job, ids).await
-                    });
+            if hm == s.at && day != last_auto_day {
+                last_auto_day = day;
+                if s.os != "off" {
+                    let st2 = st.clone();
+                    let mode = s.os.clone();
+                    st.jobs
+                        .start(&st, "system-upgrade", LOCK, "schedule", move |job| async move {
+                            job.log(if mode == "security" {
+                                "scheduled security updates"
+                            } else {
+                                "scheduled OS updates (all)"
+                            });
+                            let list = run_check(&st2, &job, true).await?;
+                            let ids: Vec<String> = list
+                                .updates
+                                .iter()
+                                .filter(|u| mode != "security" || u.security)
+                                .map(|u| u.id.clone())
+                                .collect();
+                            if ids.is_empty() {
+                                job.log(if mode == "security" {
+                                    "no security updates"
+                                } else {
+                                    "no updates"
+                                });
+                                return Ok(json!(UpgradeResult::default()));
+                            }
+                            run_upgrade(&st2, &job, ids).await
+                        });
+                }
+                if s.apps {
+                    let st2 = st.clone();
+                    st.jobs
+                        .start(&st, "auto-update", "apps", "schedule", move |job| async move {
+                            job.log("scheduled app updates");
+                            super::autoupdate::run(&st2, &job).await
+                        });
+                }
             }
         }
         tokio::time::sleep(Duration::from_secs(30)).await;
@@ -718,5 +783,33 @@ mod tests {
         assert!(!valid_schedule("24:00"));
         assert!(!valid_schedule("12:60"));
         assert!(!valid_schedule("on"));
+    }
+
+    #[test]
+    fn auto_schedule_settings() {
+        let off = auto_schedule("off", "security", "on", "off");
+        assert_eq!(off.at, "off");
+        assert!(!off.apps);
+
+        let all = auto_schedule("03:30", "all", "on", "off");
+        assert_eq!(
+            (all.at.as_str(), all.os.as_str(), all.apps),
+            ("03:30", "all", true)
+        );
+
+        let apps_off = auto_schedule("03:30", "off", "off", "off");
+        assert_eq!((apps_off.os.as_str(), apps_off.apps), ("off", false));
+
+        // The old security_updates setting still works when auto_updates is off.
+        let legacy = auto_schedule("off", "all", "on", "04:17");
+        assert_eq!(
+            (legacy.at.as_str(), legacy.os.as_str(), legacy.apps),
+            ("04:17", "security", false)
+        );
+
+        // auto_updates wins over the old setting.
+        let both = auto_schedule("02:00", "all", "on", "04:17");
+        assert_eq!(both.at, "02:00");
+        assert!(both.apps);
     }
 }

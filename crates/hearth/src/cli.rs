@@ -110,7 +110,7 @@ pub enum Command {
     /// Show running and recent jobs, or follow one.
     #[command(subcommand)]
     Job(JobCmd),
-    /// Show or change settings (image_retention, backup_retention, health_timeout).
+    /// Show or change settings (image_retention, backup_retention, health_timeout, auto_updates, os_auto_updates, app_auto_updates).
     Settings {
         /// `KEY VALUE` to change a setting (needs root or an admin token).
         #[arg(num_args = 0..=2)]

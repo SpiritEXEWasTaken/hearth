@@ -52,15 +52,33 @@ hearth system upgrade --all               # everything
 
 The notice goes away after the next boot.
 
-## Scheduled security updates (off by default)
+## Automatic updates (off by default)
 
 ```sh
-sudo hearth settings security_updates 04:17   # every day at 04:17, local time
-sudo hearth settings security_updates off     # the default
+sudo hearth settings auto_updates 04:17        # run automatic updates every day at 04:17, local time
+sudo hearth settings auto_updates off          # the default
+sudo hearth settings os_auto_updates security  # OS: security updates only (the default)
+sudo hearth settings os_auto_updates all       # OS: every update (a kernel needs a reboot later)
+sudo hearth settings os_auto_updates off       # OS: no automatic OS updates
+sudo hearth settings app_auto_updates on       # update apps too (the default)
+sudo hearth settings app_auto_updates off      # apps: off
 ```
 
-When set, Hearth refreshes the lists at that time and installs only the security updates (as job
-`system-upgrade`, actor `schedule`). Other updates wait for you. It still never reboots.
+At the `auto_updates` time, Hearth:
+
+- Refreshes the OS update list and installs the updates chosen by `os_auto_updates` (job
+  `system-upgrade`, actor `schedule`). With `security`, only security updates are installed. With
+  `all`, every update is installed, including kernels; Hearth still never reboots.
+- Updates each app Hearth manages (job `update` per app, actor `schedule`): a newer build of the
+  same tag, and a newer minor version in the same major line (for example v3.4.1 → v3.4.2). A tag
+  change goes through the normal apply path with a health check and automatic rollback. New major
+  versions, read-only apps and apps Hearth does not manage are never changed. Database images are
+  backed up first by the normal update path.
+
+The app updates run as job `auto-update` (actor `schedule`) and finish with a summary.
+
+The older `security_updates` setting still works when `auto_updates` is `off`: it installs only
+security updates at that time and does not update apps. When `auto_updates` is set, it wins.
 
 ## Packages
 

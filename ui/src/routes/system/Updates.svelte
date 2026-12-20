@@ -16,6 +16,8 @@
 	let planOpen = $state(false);
 	let schedule = $state('off');
 	let scheduleTime = $state('04:00');
+	let osMode = $state('security');
+	let appMode = $state('on');
 	let scheduleMsg = $state('');
 	let showAll = $state(false);
 
@@ -33,9 +35,22 @@
 	async function loadSchedule() {
 		try {
 			const s = await get<Record<string, Setting>>('/v1/settings');
-			const v = s.security_updates?.value ?? 'off';
-			schedule = v === 'off' ? 'off' : 'daily';
-			if (v !== 'off') scheduleTime = v;
+			const auto = s.auto_updates?.value ?? 'off';
+			const legacy = s.security_updates?.value ?? 'off';
+			if (auto !== 'off') {
+				schedule = 'daily';
+				scheduleTime = auto;
+				osMode = s.os_auto_updates?.value || 'security';
+				appMode = s.app_auto_updates?.value || 'on';
+			} else if (legacy !== 'off') {
+				// The older security-only setting.
+				schedule = 'daily';
+				scheduleTime = legacy;
+				osMode = 'security';
+				appMode = 'off';
+			} else {
+				schedule = 'off';
+			}
 		} catch {
 			/* read-only users see the default */
 		}
@@ -72,9 +87,19 @@
 
 	async function saveSchedule() {
 		scheduleMsg = '';
+		const time = schedule === 'off' ? 'off' : scheduleTime;
 		try {
-			await put('/v1/settings', { key: 'security_updates', value: schedule === 'off' ? 'off' : scheduleTime });
-			scheduleMsg = schedule === 'off' ? 'Saved: updates are only listed.' : `Saved: security updates install every day at ${scheduleTime}.`;
+			await put('/v1/settings', { key: 'auto_updates', value: time });
+			await put('/v1/settings', { key: 'os_auto_updates', value: time === 'off' ? 'off' : osMode });
+			await put('/v1/settings', { key: 'app_auto_updates', value: time === 'off' ? 'off' : appMode });
+			// The older security-only setting is replaced by the three above.
+			await put('/v1/settings', { key: 'security_updates', value: 'off' });
+			if (time === 'off') {
+				scheduleMsg = 'Saved: updates are only listed.';
+			} else {
+				const osText = osMode === 'all' ? 'all OS updates' : osMode === 'security' ? 'security OS updates only' : 'no OS updates';
+				scheduleMsg = `Saved: every day at ${time}, ${osText}, apps ${appMode === 'on' ? 'updated automatically' : 'not updated'}.`;
+			}
 		} catch (e) {
 			scheduleMsg = errorText(e);
 		}
@@ -181,23 +206,39 @@
 
 		<div class="grid">
 			<div class="card stack">
-				<h2>Automatic security updates</h2>
+				<h2>Automatic updates</h2>
 				<p class="muted small">
-					Installs security updates once a day. Other updates are only listed. Hearth never restarts the server by
-					itself, even when an update needs it.
+					Once a day at the time you choose: install OS updates (security only, or all) and update apps. For apps,
+					Hearth updates to a newer build of the same tag and to newer minor versions in the same major line. New
+					major versions are never applied. Hearth never restarts the server by itself, even when an update needs it.
 				</p>
 				{#if session.isAdmin}
 					<div class="row">
-						<select bind:value={schedule} aria-label="Automatic security updates">
+						<select bind:value={schedule} aria-label="Automatic updates">
 							<option value="off">Off (only list them)</option>
 							<option value="daily">Every day at</option>
 						</select>
-						{#if schedule === 'daily'}<input type="time" bind:value={scheduleTime} aria-label="Time" />{/if}
+						{#if schedule === 'daily'}
+							<input type="time" bind:value={scheduleTime} aria-label="Time" />
+							<select bind:value={osMode} aria-label="Automatic OS updates">
+								<option value="security">OS: security updates only</option>
+								<option value="all">OS: all updates</option>
+								<option value="off">OS: off</option>
+							</select>
+							<select bind:value={appMode} aria-label="Automatic app updates">
+								<option value="on">Apps: update</option>
+								<option value="off">Apps: off</option>
+							</select>
+						{/if}
 						<button onclick={saveSchedule}>Save</button>
 					</div>
 					{#if scheduleMsg}<div class="small muted" role="status">{scheduleMsg}</div>{/if}
 				{:else}
-					<div>{schedule === 'off' ? 'Off' : `Every day at ${scheduleTime}`}</div>
+					<div>
+						{schedule === 'off'
+							? 'Off'
+							: `Every day at ${scheduleTime} · OS: ${osMode === 'all' ? 'all updates' : osMode === 'security' ? 'security updates only' : 'off'} · Apps: ${appMode === 'on' ? 'update' : 'off'}`}
+					</div>
 				{/if}
 			</div>
 			<div class="card stack">

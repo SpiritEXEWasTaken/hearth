@@ -192,7 +192,22 @@ pub const SETTINGS: &[(&str, &str, &str)] = &[
     (
         "security_updates",
         "off",
-        "install security updates every day at HH:MM (local time), or off; Hearth never reboots",
+        "install security updates every day at HH:MM (local time), or off; Hearth never reboots (older name for os_auto_updates with auto_updates)",
+    ),
+    (
+        "auto_updates",
+        "off",
+        "run automatic updates every day at HH:MM (local time), or off; Hearth never reboots",
+    ),
+    (
+        "os_auto_updates",
+        "security",
+        "what automatic OS updates install at the auto_updates time: security, all, or off",
+    ),
+    (
+        "app_auto_updates",
+        "on",
+        "update apps automatically at the auto_updates time (same tag and newer minor versions in the same major line): on or off",
     ),
     (
         "offbox_exclude",
@@ -838,9 +853,17 @@ impl Db {
                 return Err(problems.join("; "));
             }
             stored = serde_json::to_string(&d).map_err(|e| e.to_string())?;
-        } else if key == "security_updates" {
+        } else if key == "security_updates" || key == "auto_updates" {
             if !super::system::valid_schedule(value) {
-                return Err("security_updates must be 'off' or a time like 04:17".into());
+                return Err(format!("{key} must be 'off' or a time like 04:17"));
+            }
+        } else if key == "os_auto_updates" {
+            if !["off", "security", "all"].contains(&value) {
+                return Err("os_auto_updates must be off, security or all".into());
+            }
+        } else if key == "app_auto_updates" {
+            if !["off", "on"].contains(&value) {
+                return Err("app_auto_updates must be on or off".into());
             }
         } else if key == "offbox_exclude" {
             let paths: Vec<String> = serde_json::from_str(value)
